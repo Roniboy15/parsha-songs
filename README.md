@@ -1,6 +1,6 @@
 # Parsha ↔ Songs
 
-A web application for discovering and sharing songs that connect to the Torah reading. You can now link songs not only to Parshiot and Haftarot, but also to any book and chapter in Tanach.
+A web application for discovering and sharing songs that connect to the Torah reading.
 
 ## Features
 
