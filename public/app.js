@@ -1,5 +1,5 @@
 import { showStatistics } from "./statistics.js";
-import { previewPortions } from "./citations.js";
+import { previewPortions, tanachReferences } from "./citations.js";
 import { platform, uniqueUrls, universalLink } from "./platforms.js";
 import { languages, translate, germanBooks } from "./i18n.js";
 import { api, icon, escape as esc, media } from "./ui.js";
@@ -202,6 +202,7 @@ function results() {
   if (page==="search") {
     const rows = library.songs.filter(s => includes(s.song_title,s.singer,s.composer) || s.references.some(r=>includes(
       r.hebrew,...names(lookup(r.parasha_id)),r.verse_ref, r.source.book+" "+r.source.numbers,
+      ...(r.source.book==="Psalms"?["Tehillim "+r.source.numbers,"Tehilim "+r.source.numbers]:[]),
       book(r.source.book)+" "+r.source.numbers,library.books[r.source.book]+" "+r.source.numbers)));
     html = rows.slice(0,listLimit).map(s=>songCard(s,false,true)).join("");
     if (rows.length > listLimit) html += `<button class="another" data-action="more">${t("more")} ${icon("down")}</button>`;
@@ -324,21 +325,26 @@ function reportProblem() {
   };
 }
 
+const otherBook=id=>library.tanach.find(b=>b.id===id);
+const sourceId=r=>r?.target_kind==="tehilim" ? "psalms" : r?.parasha_id;
+
 function bookOptions(selectedId) {
-  const books=new Map(library.portions.map(p=>[p.book,p]));
-  const value=lookup(selectedId)?.book;
-  return `<option value="">${t("chooseBook")}</option>`+[...books.values()].map(p=>
-    `<option value="${p.book}" ${p.book===value?"selected":""}>${esc(book(p.bookName))}</option>`).join("");
+  const torah=new Map(library.portions.map(p=>[p.book,p.bookName]));
+  const selectedBook=lookup(selectedId)?.book || selectedId;
+  const group=(label,entries)=>`<optgroup label="${esc(t(label))}">${entries.map(([id,title])=>
+    `<option value="${esc(id)}" ${id===selectedBook?"selected":""}>${esc(book(title))}</option>`).join("")}</optgroup>`;
+  return `<option value="">${t("chooseBook")}</option>`+group("Torah",[...torah])+
+    ["Prophets","Writings"].map(section=>group(section,library.tanach
+      .filter(b=>b.section===section).map(b=>[b.id,b.title_en]))).join("");
 }
 
-function portionOptions(selectedId, editing) {
+function portionOptions(selectedId) {
   const groups=new Map();
   for (const p of library.portions) {
     const title=lang==="he"? p.book_he : p.book_en.split(" / ")[0]+" · "+p.book_he;
     if (!groups.has(title)) groups.set(title,[]);
     groups.get(title).push([p.id,name(p)]);
   }
-  if (editing) groups.set(t("otherBooks"),library.tanach.map(b=>["book-"+b.id,book(b.title_en)]));
   const option=([id,label])=>`<option value="${esc(id)}" ${selectedId===id?"selected":""}>${esc(label)}</option>`;
   return option(["",t("unassigned")])+[...groups].map(([label,items])=>
     `<optgroup label="${esc(label)}">${items.map(option).join("")}</optgroup>`).join("");
@@ -348,7 +354,7 @@ function addSong(existing, editing=false, pending=false) {
   const extending=existing && !editing;
   const locked=editing && pending && existing.shared;
   const optional = `<small>(${t("optional")})</small>`;
-  const initial=existing && orderedRefs(existing).find(r=>lookup(r.parasha_id));
+  const initial=existing && orderedRefs(existing).find(r=>lookup(r.parasha_id) || otherBook(sourceId(r)));
   const field=(id,max)=>`<label>${t(id)} ${id==="title"?"":optional}
     <input name="${id}" maxlength="${max}" dir="auto" ${id==="title"?"required autofocus":""}
       value="${esc(existing?.[id==="title"?"song_title":id])}" ${locked?"readonly":""}></label>`;
@@ -375,7 +381,8 @@ function addSong(existing, editing=false, pending=false) {
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
   const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
   let busy=false;
-  const hasReference=g=>g.querySelector(".portion-pick").value || g.querySelector(".ref").value.trim();
+  const hasReference=g=>g.querySelector(".portion-pick").value || g.querySelector(".ref").value.trim() ||
+    otherBook(g.querySelector(".book-pick").value);
   const update=(changed)=>{
     $("#newUrl").hidden=$("#extraUrls").children.length>=(editing?64:8);
     $("#newRef").hidden=entries.children.length>=(editing?120:40);
@@ -397,7 +404,7 @@ function addSong(existing, editing=false, pending=false) {
         portion.value="";
         group.querySelector('[value="parasha"]').checked=true;
       }
-      const other=portion.value.startsWith("book-");
+      const other=otherBook(bookInput.value);
       const haft=!other && portion.value && kind.value==="haftarah" && changed!==bookInput;
       const selectedBook=library.portions.find(p=>p.book===bookInput.value);
       const torah=!other && !haft;
@@ -408,13 +415,22 @@ function addSong(existing, editing=false, pending=false) {
       }
       const p=lookup(portion.value);
       const range=haft ? p.haftarot.diaspora[0].name : p?.start || "1:1";
-      group.querySelector(".book-field").hidden=!torah;
+      group.querySelector(".book-field").hidden=!!haft;
+      group.querySelector(".portion-field").hidden=!!other;
+      // Preserve historical chapter-only entries on metadata-only edits.
+      const original=group.origin?.original;
+      const unchanged=original && sourceId(original)===bookInput.value && (original.verse_ref || "")===value;
+      input.required=!!other && !unchanged;
+      group.querySelector(".ref-details label>small").hidden=input.required;
       group.querySelector(".switch").hidden=!p;
       group.querySelector(".selectors").classList.toggle("single",!torah);
       portion.options[0].textContent=selectedBook ? t("automatic") : t("unassigned");
       input.placeholder=t("range",range.match(/\d+:\d+/)?.[0] || "1:1");
-      hint.classList.toggle("matched",!!predicted.length);
-      hint.innerHTML=other ? "" : haft ? esc(range.replace(p.haftBook,book(p.haftBook))) :
+      const freeRefs=other ? tanachReferences(other,value) : [];
+      if (other && value && !freeRefs.length && !unchanged) input.setCustomValidity(t("invalidTanach"));
+      hint.classList.toggle("matched",!!(predicted.length || freeRefs.length));
+      hint.innerHTML=other ? (freeRefs.length ? icon("check",15)+"<span>"+reference({book:other.title_en,numbers:freeRefs.map(r=>r.numbers).join(", ")})+"</span>" :
+        esc(t("tanachHint"))) : haft ? esc(range.replace(p.haftBook,book(p.haftBook))) :
         predicted.length ? icon("check",15)+esc(t("appears",predicted.map(name).join(" · "))) :
         !selectedBook && value ? esc(t("chooseBook")) :
         p ? reference(readingRange([p])) : esc(t("autoHint"));
@@ -428,11 +444,11 @@ function addSong(existing, editing=false, pending=false) {
     const group=document.createElement("div");
     group.className="entry";
     group.origin=origin;
-    group.manual=id;
+    group.manual=lookup(id)?.id || "";
     const removable=idx || extending || editing;
     group.innerHTML=`<div class="selectors">
       <label class="book-field">${t("book")}<select class="book-pick" name="book${idx||""}">${bookOptions(id)}</select></label>
-      <label>${t("portion")}<select class="portion-pick" name="portion${idx||""}" id="part${idx}">${portionOptions(id,editing)}</select></label>
+      <label class="portion-field">${t("portion")}<select class="portion-pick" name="portion${idx||""}" id="part${idx}">${portionOptions(id)}</select></label>
       ${removable?removeBtn:""}</div>
       <div class="ref-details"><div class="switch">
         ${["parasha","haftarah"].map(k=>`<label><input type="radio" name="kind${idx||""}" value="${k}" ${(kind==="haftarah"?"haftarah":"parasha")===k?"checked":""}>${t(k==="parasha"?"portion":"haft")}</label>`).join("")}
@@ -457,7 +473,7 @@ function addSong(existing, editing=false, pending=false) {
     for (const url of existing.urls) if (url!==existing.song_url) addUrl(url);
     for (const sub of existing.submissions) for (const [position,r] of sub.references.entries()) {
       if (r.parasha_id==="unassigned") continue;
-      const selected=lookup(r.parasha_id)?.id || "book-"+(r.target_kind==="tehilim"?"psalms":r.parasha_id);
+      const selected=sourceId(r);
       addEntry(selected,r.target_kind,r.verse_ref,{id:sub.id,position,original:r,selected});
     }
     if (!entries.children.length) addEntry("");
@@ -465,12 +481,11 @@ function addSong(existing, editing=false, pending=false) {
   update();
   $("#newRef").onclick=()=>{
     const prev=entries.lastElementChild;
-    const kind=prev?.querySelector("input:checked").value || initial?.target_kind || "parasha";
-    const currentId=prev?.querySelector(".portion-pick").value || initial?.parasha_id || "";
-    const inherit=kind==="haftarah" || currentId.startsWith("book-");
-    const group=addEntry(inherit?currentId:"",kind,"",null,true);
-    if (!inherit) group.querySelector(".book-pick").value=prev?.querySelector(".book-pick").value ??
-      lookup(currentId)?.book ?? (["detail","home"].includes(page) ? selected[0].book : "");
+    const from=sourceId(initial);
+    const defaultBook=lookup(from)?.book || otherBook(from)?.id || (["detail","home"].includes(page)?selected[0].book:"");
+    const chosen=prev?.querySelector(".book-pick").value ?? defaultBook;
+    const group=addEntry("","parasha","",null,true);
+    group.querySelector(".book-pick").value=chosen;
     update();
   };
   $("#newUrl").onclick=()=>{addUrl();update();};
@@ -494,11 +509,13 @@ function addSong(existing, editing=false, pending=false) {
     const references=active.map(group=>{
       const key=group.querySelector(".portion-pick").value, origin=group.origin;
       const verse_ref=group.querySelector(".ref").value.trim() || null;
-      const legacy=origin?.original.target_kind==="tehilim" && origin.selected===key && verse_ref===origin.original.verse_ref;
+      const bookId=group.querySelector(".book-pick").value;
+      const other=otherBook(bookId);
+      const legacy=origin?.original.target_kind==="tehilim" && origin.selected===bookId && verse_ref===origin.original.verse_ref;
       return {id:origin?.id,position:origin?.position,verse_ref,
-        book_id:group.querySelector(".book-field").hidden ? undefined : group.querySelector(".book-pick").value,
-        parasha_id:legacy?origin.original.parasha_id:key.replace(/^book-/,"") || undefined,
-        target_kind:legacy?"tehilim":key.startsWith("book-")?"tanach":group.querySelector("input:checked").value};
+        book_id:group.querySelector(".book-field").hidden ? undefined : bookId,
+        parasha_id:legacy?origin.original.parasha_id:other?other.id:key || undefined,
+        target_kind:legacy?"tehilim":other?"tanach":group.querySelector("input:checked").value};
     });
     busy=true;
     submit.disabled=true;
@@ -530,7 +547,8 @@ function addSong(existing, editing=false, pending=false) {
 }
 
 function listRefs(refs) {
-  return refs.map(r=>[lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id==="unassigned"?t("unassigned"):r.parasha_id,
+  return refs.map(r=>[lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id==="unassigned"?t("unassigned"):
+    book(otherBook(sourceId(r))?.title_en || r.parasha_id),
     r.target_kind==="haftarah"?t("haft"):"",r.verse_ref].filter(Boolean).map(esc).join(" · ")).join("<br>");
 }
 

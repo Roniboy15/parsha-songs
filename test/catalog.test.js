@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import { normalizeReferences, catalogue, songsFor } from "../src/catalog.js";
+import { normalizeReferences, catalogue, songsFor, songsInChapter } from "../src/catalog.js";
+import tanach from "../src/data/tanachFallback.js";
+import {sourceFor} from "../src/readings.js";
 import { uniqueUrls, universalLink, platform } from "../public/platforms.js";
 import { matchedTracks, resolvePlatforms } from "../src/platforms.js";
 
@@ -96,4 +98,45 @@ test("selecting only a book assigns every passage, even across a boundary",async
   }
   assert.equal(normalizeReferences({references:[book("other","1:1")]}).error,"invalid-reference");
   assert.equal(normalizeReferences({references:[book("bereshit",null)]}).error,"invalid-reference");
+});
+
+const free=(book_id,verse_ref)=>({book_id,verse_ref,target_kind:"tanach"});
+
+test("independent Nevi'im and Ketuvim passages use actual chapter and verse limits",()=>{
+  assert.equal(new Set(tanach.map(b=>b.id)).size,34);
+  for (const b of tanach) {
+    assert.equal(b.chapters,b.verses.length-1);
+    for(let chapter=1;chapter<=b.chapters;chapter++) {
+      const max=b.verses[chapter];
+      const [stored]=normalizeReferences({references:[free(b.id,chapter+":"+max)]});
+      assert.equal(stored.target_id,b.id+":"+chapter);
+      assert.equal(sourceFor(stored).ref.last,max);
+      const invalid=normalizeReferences({references:[free(b.id,chapter+":"+(max+1))]});
+      assert.equal(invalid.error,"invalid-reference");
+    }
+  }
+  for (const item of [free("bogus","2:11"),free("psalms",""),free("psalms","Isaiah 2:11"),
+      free("psalms","151:1"),free("isaiah","1:1, 0"),free("psalms","1:6-2:13")]) {
+    assert.equal(normalizeReferences({references:[row("45:3"),item]}).index,1);
+  }
+  assert.equal(normalizeReferences({references:[free("psalms","1:1, 3, 5-6, 3, 2:12")]}).length,4);
+  assert.equal(normalizeReferences({references:[free("psalms",Array.from({length:41},(_,i)=>(i+1)+":1").join(", "))]}).error,"too-many-references");
+  const [old]=normalizeReferences({...free("psalms","3"),chapter:1});
+  assert.equal(old.verse_ref,"1:3");
+  assert.equal(sourceFor({target_kind:"tehilim",target_id:"1",verse_ref:"1:1"}).book,"Psalms");
+});
+
+test("a mixed recording appears in its Torah portion and separate Tanach chapters once",()=>{
+  const [first,...rest]=normalizeReferences({references:[
+    row("32:25","vayishlach"),free("isaiah","2:11"),free("psalms","1:5-2:1, 2:3")
+  ]});
+  const songs=catalogue([{id:1,song_id:"a",song_title:"Venisgov (MBD)",...first,extras:JSON.stringify({references:rest})}]);
+  assert.equal(songs.length,1);
+  assert.equal(songsFor(songs,"vayishlach","parasha").length,1);
+  assert.equal(songsFor(songs,"vayishlach","haftarah").length,0);
+  assert.equal(songsFor(songs,"isaiah").length,0);
+  assert.equal(songsInChapter(songs,"isaiah",2)[0].source.numbers,"2:11");
+  assert.equal(songsInChapter(songs,"psalms",1).length,1);
+  assert.equal(songsInChapter(songs,"psalms",2).length,1);
+  assert.equal(songsInChapter(songs,"psalms",3).length,0);
 });

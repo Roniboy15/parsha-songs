@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { NUM_VERSES } from "@hebcal/leyning";
+import { verseCounts } from "./readings.js";
 
 const offline = JSON.parse(readFileSync(new URL("../data/passages.json",import.meta.url)));
 
@@ -56,7 +56,7 @@ export async function passage(ref, lang) {
   if (!original[0] || original.length !== ref.count) throw new Error("Incomplete passage");
   const verses = original.map((text, i) => {
     const n = ref.first + i;
-    const last = NUM_VERSES[ref.book]?.[ref.chapter];
+    const last = verseCounts[ref.book]?.[ref.chapter];
     const number = n > last ? ref.lastChapter + ":" + (n - last) : String(n);
     return { number, text, translation: translated[i] || "" };
   });

@@ -156,6 +156,34 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
   assert.equal(await total(),3);
   assert.equal((await post("/api/links",{song:{title:"New trial",singer:"New artist",composer:"New composer"}})).status,200);
   assert.equal((await readPending())[0].singer,"New artist");
+  const free=(book_id,verse_ref)=>({book_id,target_kind:"tanach",verse_ref});
+  const mixed={song:{title:"Mixed recording"},references:[
+    {target_kind:"parasha",book_id:"bereshit",verse_ref:"32:25"},free("isaiah","2:11"),free("psalms","121:1-2")
+  ]};
+  const byChapter=async(book,chapter)=>(await fetch(base+"/api/links-tanach?book_id="+book+"&chapter="+chapter)).json();
+  const created=await (await post("/api/links",mixed)).json();
+  assert.equal(created.status,"pending");
+  assert.equal((await byChapter("isaiah",2)).length,0);
+  assert.equal((await fetch(base+"/api/passage/"+created.link_id+"?lang=de&position=1")).status,404);
+  assert.equal((await post("/api/admin/links/"+created.link_id+"/approve",{},cookie)).status,200);
+  assert.equal(await total(),4);
+  const [isaiah]=await byChapter("isaiah",2);
+  assert.equal(isaiah.target_kind,"tanach");
+  assert.equal(isaiah.references.length,3);
+  assert.equal(isaiah.references[0].parasha_id,"vayishlach");
+  assert.equal((await byChapter("psalms",121))[0].song_id,isaiah.song_id);
+  for (const lang of ["de","en","he"]) {
+    const result=await (await fetch(base+"/api/passage/"+created.link_id+"?lang="+lang+"&position=1")).json();
+    assert.equal(result.verses[0].number,"11");
+    assert.equal(!!result.verses[0].translation,lang!=="he");
+  }
+  const newPassages={existing_link_id:created.link_id,song:mixed.song,references:[free("psalms","121:1-2, 4")]};
+  assert.equal((await post("/api/links",newPassages,cookie)).status,200);
+  assert.equal((await byChapter("psalms",121)).length,1);
+  assert.equal(await total(),4);
+  assert.equal((await post("/api/links",{song:{title:"Psalms only"},references:[free("psalms","84:3")]},cookie)).status,200);
+  assert.equal((await byChapter("psalms",84))[0].references.length,1);
+  assert.equal(await total(),5);
   await fetch(base+"/?view=search",{headers:{"user-agent":"iPhone Mobile"}});
   await fetch(base+"/?p=bereshit",{headers:{"user-agent":"Windows NT"}});
   const summary=await (await fetch(base+"/api/stats?days=7",{headers:{cookie}})).json();

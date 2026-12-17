@@ -417,7 +417,10 @@ dialog:has(#submitSong){width:min(538px,calc(100% - 24px))}
 
 .selectors{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:10px;align-items:end}
 .selectors:has(.discard){grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) auto}
-.selectors.single{grid-template-columns:1fr auto}
+.selectors.single{grid-template-columns:minmax(0,1fr) auto}
+.selectors.single:has(.discard){grid-template-columns:minmax(0,1fr) 32px}
+.selectors label{min-width:0}
+.entry .hint.matched bdi{overflow-wrap:anywhere}
 .selectors .discard{margin-bottom:6px}
 .selectors select{padding-inline:8px}
 .entry .hint.matched{display:flex;align-items:center;gap:5px;color:#1f56bd;font-weight:650}

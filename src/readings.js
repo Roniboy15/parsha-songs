@@ -50,7 +50,7 @@ for (const [en, he] of Object.entries(books)) {
 for (const p of portions) aliases.set(p.book, p.bookName);
 for (const [name, book] of Object.entries({
   shoftim: "Judges", jeremia: "Jeremiah", shmuel: "I Samuel",
-  jesaja: "Isaiah", tehilim: "Psalms", tehillim: "Psalms", bereschit: "Genesis"
+  "ישעיה":"Isaiah", "ירמיה":"Jeremiah", jesaja: "Isaiah", tehilim: "Psalms", tehillim: "Psalms", bereschit: "Genesis"
 })) aliases.set(name, book);
 
 // Old submissions sometimes contain the opening words instead of a citation.
@@ -60,17 +60,22 @@ const incipits = [
 ];
 
 export const torahCounts=Object.fromEntries(portions.map(p=>[p.bookName,NUM_VERSES[p.bookName]]));
+export const verseCounts={...torahCounts,...Object.fromEntries(tanach.map(b=>[b.title_en,b.verses]))};
 
 export function parseReference(raw, fallback, chapterHint) {
   let text=String(raw || "").trim().replace(/[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]/g, "");
   for (const [pattern, citation] of incipits) if (pattern.test(text)) text=citation;
-  const ref=parseCitation(text,fallback,chapterHint,aliases,NUM_VERSES);
+  const ref=parseCitation(text,fallback,chapterHint,aliases,verseCounts);
   return ref && Object.hasOwn(books,ref.book) ? ref : null;
 }
 
 export function sourceFor(row) {
   const p = portions.find(p => p.id === row.parasha_id);
   const [id, chapter] = (row.target_id || "").split(":");
+  if (row.target_kind==="tehilim") {
+    const ref=parseReference(row.verse_ref,"Psalms",id);
+    return {book:"Psalms",numbers:ref?.numbers || id,ref};
+  }
   const book = row.target_kind === "tanach" ? tanach.find(b => b.id === id)?.title_en :
     row.target_kind === "haftarah" ? p?.haftBook : p?.bookName;
   const ref = parseReference(row.verse_ref, book, chapter);

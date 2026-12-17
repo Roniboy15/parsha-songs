@@ -310,66 +310,6 @@ async function insertLink({
   }
 }
 
-// NEW: get all links for a Tanach book chapter
-async function getLinksByTanach(book_id, chapter, options = {}) {
-  const { statuses = ["approved"] } = options;
-  const targetKey = `${book_id}:${chapter}`;
-  if (usePg) {
-    const params = [targetKey];
-    let sql =
-      `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title, s.singer, s.composer,
-             s.external_url AS song_url
-      FROM links l
-      JOIN songs s ON l.song_id = s.id
-      WHERE l.target_kind = 'tanach'
-        AND l.target_id = $1
-      `;
-    if (Array.isArray(statuses) && statuses.length > 0) {
-      params.push(statuses);
-      sql += ` AND l.status = ANY($${params.length})`;
-    }
-    sql += " ORDER BY l.added_at DESC";
-    const { rows } = await pgPool.query(sql, params);
-    return rows;
-  } else {
-    let sql =
-      `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title, s.singer, s.composer,
-             s.external_url AS song_url
-      FROM links l
-      JOIN songs s ON l.song_id = s.id
-      WHERE l.target_kind = 'tanach'
-        AND l.target_id = ?
-      `;
-    const params = [targetKey];
-    if (Array.isArray(statuses) && statuses.length > 0) {
-      const placeholders = statuses.map(() => "?").join(",");
-      sql += ` AND l.status IN (${placeholders})`;
-      params.push(...statuses);
-    }
-    sql += " ORDER BY l.added_at DESC";
-    const stmt = sqliteDb.prepare(sql);
-    return stmt.all(...params);
-  }
-}
-
 // Approve a link by approval token (used from email confirmation)
 async function approveLinkByToken(token) {
   if (!token) return null;
@@ -615,7 +555,6 @@ export {
   insertLink,
   deleteLink,
   deleteSong,
-  getLinksByTanach, // ensure this is exported
   approveLinkByToken,
   approveLinkById,
   rejectLinkById,

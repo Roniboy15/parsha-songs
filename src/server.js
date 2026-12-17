@@ -14,7 +14,7 @@ import { songEditSchema, linkCreateSchema, linksListQuerySchema, currentReadingQ
 import { buildSessionMiddleware } from "./auth/session.js";
 import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
 import { portions, currentReading, sourceFor, books, torahCounts } from "./readings.js";
-import { catalogue, normalizeReferences, songsFor, submission } from "./catalog.js";
+import { catalogue, normalizeReferences, songsFor, songsInChapter, submission } from "./catalog.js";
 import { resolvePlatforms } from "./platforms.js";
 import { platform, uniqueUrls } from "../public/platforms.js";
 import { visitData } from "./visits.js";
@@ -111,7 +111,7 @@ app.get("/api/tanach/books", (req, res) => res.json(TANACH_FALLBACK));
 app.get("/api/links-tanach", validateQuery(tanachLinksQuerySchema), async (req, res) => {
   try {
     const { book_id, chapter } = res.locals.validatedQuery;
-    const rows = await dbModule.getLinksByTanach(book_id, chapter);
+    const rows = songsInChapter(catalogue(await dbModule.publicLinks()),book_id,chapter);
     res.json(rows);
   } catch (err) {
     console.error("links-tanach failed:", err);

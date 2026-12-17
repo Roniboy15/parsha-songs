@@ -1,17 +1,12 @@
 import {catalogue,normalizeReferences,unassigned} from "./catalog.js";
-import {parseReference} from "./readings.js";
 import {uniqueUrls,platform} from "../public/platforms.js";
-import tanach from "./data/tanachFallback.js";
 
 function editedReferences(row,previous) {
   // Metadata-only edits preserve original Hebrew quotations, legacy book ids and customs.
   if (previous && row.parasha_id===previous.parasha_id && row.target_kind===previous.target_kind &&
       (row.verse_ref||"")===(previous.verse_ref||"")) return [previous];
-  if (row.target_kind==="tanach" || row.target_kind==="tehilim") {
-    const book=tanach.find(b=>b.id===row.parasha_id);
-    const ref=book && parseReference(row.verse_ref,book.title_en);
-    if (!ref || ref.book!==book.title_en || ref.lastChapter>book.chapters) return null;
-    return [{parasha_id:book.id,target_kind:"tanach",target_id:book.id+":"+ref.chapter,verse_ref:ref.numbers}];
+  if (row.target_kind==="tehilim") {
+    row={...row,book_id:"psalms",target_kind:"tanach"};
   }
   const result=normalizeReferences({references:[row]});
   return Array.isArray(result) ? result : null;

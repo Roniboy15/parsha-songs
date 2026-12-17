@@ -43,7 +43,7 @@ const multiSubmission = z.object({
   references: z.array(z.object({
     parasha_id: z.string().trim().regex(idPattern).optional(),
     book_id: z.string().trim().regex(idPattern).optional(),
-    target_kind: z.enum(["parasha","haftarah"]),
+    target_kind: z.enum(["parasha","haftarah","tanach"]),
     verse_ref: z.string().trim().max(240).nullable().optional()
   })).max(40).default([]),
   added_by: z.string().trim().max(80).optional().nullable()

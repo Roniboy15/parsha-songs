@@ -60,3 +60,21 @@ export function previewPortions(portions, selected, value, verseCounts) {
   }
   return [...matches];
 }
+
+// Free-standing passages use the book's chapter lengths, independently of the Haftarah.
+export function tanachReferences(book,value,chapterHint) {
+  if (!book || !value?.trim()) return [];
+  const names=[book.title_en.toLowerCase(),book.title_he,book.id];
+  if (book.id==="psalms") names.push("tehillim","tehilim");
+  if (book.id==="isaiah") names.push("jesaja","ישעיה");
+  if (book.id==="jeremiah") names.push("jeremia","ירמיה");
+  const aliases=new Map(names.map(n=>[n,book.title_en]));
+  const counts={[book.title_en]:book.verses};
+  const refs=new Map();
+  for (const part of splitInput(value)) {
+    const ref=parseCitation(part,book.title_en,chapterHint,aliases,counts);
+    if (!ref) return [];
+    refs.set(ref.numbers,ref);
+  }
+  return [...refs.values()];
+}

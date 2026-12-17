@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import { portions, parseReference, sourceFor, validForPortion } from "./readings.js";
-import { sectionsOf, splitInput } from "../public/citations.js";
+import { sectionsOf, splitInput, tanachReferences } from "../public/citations.js";
+import tanach from "./data/tanachFallback.js";
 import { hebrewText } from "./media.js";
 import { uniqueUrls } from "../public/platforms.js";
 
@@ -15,13 +16,25 @@ export const unassigned = () => ({parasha_id:"unassigned",target_kind:"parasha",
 
 export function normalizeReferences(input) {
   if (input.references?.length===0 && !input.existing_link_id) return [unassigned()];
-  if (input.target_kind === "tanach") {
-    return [{parasha_id:input.book_id, target_kind:"tanach", target_id:input.book_id+":"+input.chapter,
-      verse_ref:input.verse_ref || null}];
-  }
   const refs = new Map();
   const rows = input.references || [input];
   for (const [index, row] of rows.entries()) {
+    if (row.target_kind==="tanach") {
+      const book=tanach.find(b=>b.id===(row.book_id || row.parasha_id));
+      const chapter=input.references ? undefined : row.chapter;
+      const invalid={error:"invalid-reference",index};
+      if (!book || (chapter && !book.verses[chapter])) return invalid;
+      const parsed=tanachReferences(book,row.verse_ref,chapter);
+      // The old single-chapter API allowed links with no precise verse.
+      if (!row.verse_ref && chapter) parsed.push({chapter,numbers:null});
+      if (!parsed.length || (chapter && parsed[0].chapter!==chapter)) return invalid;
+      for (const ref of parsed) {
+        const entry={parasha_id:book.id,target_kind:"tanach",target_id:book.id+":"+ref.chapter,verse_ref:ref.numbers};
+        refs.set(JSON.stringify(entry),entry);
+      }
+      if (refs.size>40) return {error:"too-many-references",index};
+      continue;
+    }
     const p = portions.find(p=>p.id===row.parasha_id);
     const haft = row.target_kind==="haftarah";
     const byBook = row.book_id && portions.find(p=>p.book===row.book_id);
@@ -103,7 +116,20 @@ export function catalogue(rows) {
 
 export function songsFor(songs, id, kind) {
   return songs.flatMap(song=>{
-    const ref=song.references.find(r=>r.parasha_id===id && (!kind || r.target_kind===kind));
+    const ref=song.references.find(r=>r.parasha_id===id && ["parasha","haftarah"].includes(r.target_kind) && (!kind || r.target_kind===kind));
     return ref ? [{...song,...ref}] : [];
+  });
+}
+
+export function songsInChapter(songs,bookId,chapter) {
+  const book=tanach.find(b=>b.id===bookId);
+  if (!book || !book.verses[chapter]) return [];
+  return songs.flatMap(song=>{
+    const entry=song.references.find(r=>{
+      if (!["tanach","tehilim"].includes(r.target_kind) || r.source.book!==book.title_en) return false;
+      const ref=r.source.ref;
+      return ref ? ref.chapter<=chapter && chapter<=ref.lastChapter : r.target_id===book.id+":"+chapter;
+    });
+    return entry ? [{...song,...entry}] : [];
   });
 }
