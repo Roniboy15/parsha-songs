@@ -109,6 +109,63 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
   assert.equal(await total(),2);
   assert.equal((await post("/api/links",linkOnly)).status,409);
   assert.equal((await post("/api/links",{...linkOnly,existing_link_id:999})).status,400);
+  const put=(songId,body,session=cookie)=>fetch(base+"/api/admin/links/"+songId,{
+    method:"PUT",headers:{"Content-Type":"application/json",cookie:session},body:JSON.stringify(body)
+  });
+  const readPending=async()=>(await fetch(base+"/api/admin/links/pending",{headers:{cookie}})).json();
+  assert.equal((await post("/api/links",{song:{title:"  "}})).status,400);
+  const justTitle=await (await post("/api/links",{song:{title:"Title alone"}})).json();
+  assert.equal(justTitle.status,"pending");
+  const [queued]=await readPending();
+  assert.equal(queued.parasha_id,"unassigned");
+  const edited={
+    song:{title:"Revised",singer:"Test singer",composer:"Test composer",external_url:"https://youtu.be/Qwerty00001",
+      urls:["https://zingmusic.app/track/54321"]},
+    revision:queued.revision,pending:true,
+    references:[{parasha_id:"vayigash",target_kind:"parasha",verse_ref:"45:3-4,48:16"}]
+  };
+  assert.equal((await put(queued.id,edited,"")).status,401);
+  assert.equal((await put(queued.id,edited)).status,200);
+  assert.equal((await put(queued.id,edited)).status,409);
+  const [verified]=await readPending();
+  assert.equal(verified.singer,edited.song.singer);
+  assert.equal(verified.composer,edited.song.composer);
+  assert.equal(verified.references.length,2);
+  assert.equal(await total(),2);
+  assert.equal((await post("/api/admin/links/"+queued.id+"/approve",{},cookie)).status,200);
+  assert.equal(await total(),3);
+  const getEdited=async()=>(await library()).songs.find(r=>r.id===queued.id);
+  const publishedEdit=await getEdited();
+  assert.equal(publishedEdit.urls.length,2);
+  assert.equal((await (await fetch(base+"/api/search/songs?q=composer")).json()).length,1);
+  edited.pending=false;
+  edited.revision=publishedEdit.revision;
+  edited.song={title:"New title",singer:null,composer:"Second name",external_url:null,urls:[]};
+  edited.references=[{target_kind:"parasha",parasha_id:"yitro",verse_ref:"19:99"}];
+  assert.equal((await put(queued.id,edited)).status,400);
+  assert.equal((await getEdited()).song_title,"Revised");
+  edited.references[0].verse_ref="19:6";
+  assert.equal((await put(queued.id,edited)).status,200);
+  const changed=await getEdited();
+  assert.equal(changed.singer,null);
+  assert.equal(changed.composer,"Second name");
+  assert.equal(changed.references.length,1);
+  assert.equal(changed.parasha_id,"yitro");
+  assert.equal(changed.urls.length,0);
+  assert.equal(changed.song_id,publishedEdit.song_id);
+  assert.equal(await total(),3);
+  assert.equal((await post("/api/links",{song:{title:"New trial",singer:"New artist",composer:"New composer"}})).status,200);
+  assert.equal((await readPending())[0].singer,"New artist");
+  await fetch(base+"/?view=search",{headers:{"user-agent":"iPhone Mobile"}});
+  await fetch(base+"/?p=bereshit",{headers:{"user-agent":"Windows NT"}});
+  const summary=await (await fetch(base+"/api/stats?days=7",{headers:{cookie}})).json();
+  assert.equal(summary.period.daily.length,7);
+  assert.equal(summary.period.views,2);
+  assert.equal(summary.period.unique,1);
+  assert.equal(summary.period.devices.length,2);
+  assert.equal(summary.period.entries.length,2);
+  assert.equal(JSON.stringify(summary).includes("127.0.0.1"),false);
+  assert.equal((await fetch(base+"/api/stats?days=300",{headers:{cookie}})).status,400);
   assert.equal((await post("/api/admin/logout",{},cookie)).status,200);
   assert.equal((await fetch(base+"/api/stats",{headers:{cookie}})).status,401);
 });

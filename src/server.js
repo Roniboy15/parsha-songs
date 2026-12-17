@@ -9,13 +9,14 @@ import * as dbModule from "./db.js";
 import nodemailer from "nodemailer";
 import { generalLimiter, writeLimiter, sensitiveLimiter, adminLimiter } from "./middlewares/rateLimit.js";
 import { validateBody, validateQuery } from "./middlewares/validate.js";
-import { linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
+import { songEditSchema, linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
 import { buildSessionMiddleware } from "./auth/session.js";
 import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
 import { portions, currentReading, sourceFor, books } from "./readings.js";
 import { catalogue, normalizeReferences, songsFor, submission } from "./catalog.js";
 import { resolvePlatforms } from "./platforms.js";
 import { platform, uniqueUrls } from "../public/platforms.js";
+import { visitData } from "./visits.js";
 import { passage, spotifyCover } from "./media.js";
 import TANACH_FALLBACK from "./data/tanachFallback.js";
 const {
@@ -50,20 +51,14 @@ app.get("/apple-touch-icon.png", (req, res) => {
   res.type("image/png").sendFile(path.join(__dirname, "..", "public", "logo.png"));
 });
 
-// Count visits to the public landing page.
-app.use(async (req, res, next) => {
-  // only track GET requests to main page
-  if (req.method === "GET" && req.path === "/") {
-    try {
-      const ip = req.headers["x-forwarded-for"]?.split(",")[0] || 
-                 req.headers["x-real-ip"] || 
-                 req.socket.remoteAddress || 
-                 "unknown";
-      const userAgent = req.headers["user-agent"] || "";
-      await dbModule.recordVisit(ip, userAgent);
-    } catch (err) {
-      console.error("Failed to record visit:", err);
-    }
+// Only public document loads are visits. Health checks use /healthz.
+app.get("/healthz", (req,res)=>res.sendStatus(200));
+app.use((req,res,next)=>{
+  if (req.method==="GET" && req.path==="/" && !req.session?.isAdmin) {
+    const visit=visitData(req);
+    res.once("finish",()=>{
+      if (res.statusCode<400) dbModule.recordVisit(...visit).catch(()=>console.error("Visit recording failed"));
+    });
   }
   next();
 });
@@ -131,7 +126,7 @@ app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, re
   const reading = currentReading(res.locals.validatedQuery.loc);
   const songs = catalogue(await dbModule.publicLinks());
   res.set("Cache-Control", "no-store").json({
-    portions, reading, songs, books, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
+    portions, reading, songs, books, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
   });
 });
 
@@ -154,7 +149,7 @@ app.get("/api/passage/:id", async (req, res) => {
   const ref = citation && sourceFor(citation).ref;
   if (!ref) return res.sendStatus(404);
   try {
-    res.set("Cache-Control", "private, max-age=3600").json(await passage(ref, req.query.lang));
+    res.set("Cache-Control", req.query.v ? "private, max-age=3600" : "private, no-cache").json(await passage(ref, req.query.lang));
   } catch {
     res.status(502).json({ error: "passage-unavailable" });
   }
@@ -173,7 +168,7 @@ app.get("/api/cover/:track", async (req, res) => {
 // 3) POST /api/links
 app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req, res) => {
   const { song, added_by } = req.body;
-  const references=normalizeReferences(req.body);
+  const references=normalizeReferences({...req.body,optionalVerses:true});
   if (references.error) return res.status(400).json(references);
   const urls=uniqueUrls([song.external_url,...(song.urls||[])]);
   const primary=urls[0] || null;
@@ -190,7 +185,7 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   if (matches.length>1 || (target && matches.length && matches[0]!==target)) {
     return res.status(409).json({error:"conflicting-songs"});
   }
-  const known=target || matches[0] || approved.find(s=>!primary && !s.song_url && s.song_title===cleanTitle);
+  const known=target || matches[0] || approved.find(s=>!primary && !s.song_url && s.song_title===cleanTitle && (s.singer||"")===(song.singer||"") && (s.composer||"")===(song.composer||""));
   const cleanUrl=known ? known.song_url : primary;
   const fresh=references.filter(entry=>!known?.references.some(r=>
     r.parasha_id===entry.parasha_id && r.target_kind===entry.target_kind &&
@@ -202,9 +197,10 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   const chosen=fresh.length ? fresh : known.submissions[0].references.slice(0,1);
   const [first,...rest]=chosen;
   const extras=rest.length || extraUrls.length ? JSON.stringify({references:rest,urls:extraUrls}) : null;
-  const existing=known ? {id:known.song_id} : await findSongByTitleUrl(cleanTitle,cleanUrl);
-  const songId=existing?.id || crypto.randomUUID();
-  if (!existing) await insertSong(songId,cleanTitle,null,cleanUrl);
+  const candidate=known ? null : await findSongByTitleUrl(cleanTitle,cleanUrl);
+  const reuse=candidate && (candidate.singer||"")===(song.singer||"") && (candidate.composer||"")===(song.composer||"");
+  const songId=known?.song_id || (reuse && candidate.id) || crypto.randomUUID();
+  if (!known && !reuse) await insertSong(songId,cleanTitle,null,cleanUrl,song.singer,song.composer);
 
   const isAdmin = !!req.session?.isAdmin;
   const approvalToken = isAdmin ? null : crypto.randomBytes(24).toString("hex");
@@ -226,6 +222,8 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
       link_id: newId,
       ...first,
       song_title: known?.song_title || cleanTitle,
+      singer: known?.singer || song.singer,
+      composer: known?.composer || song.composer,
       song_url: uniqueUrls([cleanUrl,...extraUrls]).join(" · "),
       verse_ref: chosen.map(r=>[r.parasha_id,r.target_kind,r.verse_ref].filter(Boolean).join(" ")).join(" · "),
       added_by: added_by || null,
@@ -272,6 +270,8 @@ async function notifyNewLink(payload) {
       `Parasha: ${payload.parasha_id}`,
       `Target: ${payload.target_kind}${payload.target_id ? " / " + payload.target_id : ""}`,
       `Title: ${payload.song_title || ""}`,
+      `Singer: ${payload.singer || ""}`,
+      `Composer: ${payload.composer || ""}`,
       `URL: ${payload.song_url || ""}`,
       `Verse: ${payload.verse_ref || ""}`,
       `Added by: ${payload.added_by || ""}`,
@@ -418,11 +418,27 @@ app.get("/api/admin/verify", adminLimiter, (req, res) => {
 app.get("/api/admin/links/pending", adminLimiter, requireAdmin, async (req, res) => {
   try {
     const pending = await getPendingLinks();
-    res.json(pending.map(row=>({...row,...submission(row)})));
+    res.set("Cache-Control","no-store").json(pending.map(row=>catalogue([row])[0]));
   } catch (err) {
     console.error("pending-links failed:", err);
     res.status(500).json({ error: "pending-links-error" });
   }
+});
+
+app.put("/api/admin/links/:id",adminLimiter,requireAdmin,validateBody(songEditSchema),async(req,res)=>{
+  if (!/^[1-9]\d{0,8}$/.test(req.params.id)) return res.sendStatus(400);
+  const id=Number(req.params.id);
+  const {song,pending}=req.body;
+  const approved=catalogue(await dbModule.publicLinks());
+  const edited=pending ? (await getPendingLinks()).find(row=>row.id===id) :
+    approved.find(row=>row.submissions.some(group=>group.id===id));
+  if (!edited) return res.status(404).json({error:"missing-song"});
+  const keys=new Set(uniqueUrls([song.external_url,...song.urls]).map(u=>platform(u).key));
+  if (approved.some(s=>s.song_id!==edited.song_id && s.urls.some(url=>keys.has(platform(url).key)))) {
+    return res.status(409).json({error:"conflicting-songs"});
+  }
+  const result=await dbModule.editSong(id,req.body);
+  res.status(result.ok?200:result.error==="invalid-reference"?400:409).json(result);
 });
 
 app.post("/api/admin/links/:id/approve", sensitiveLimiter, requireAdmin, async (req, res) => {
@@ -485,7 +501,7 @@ app.get("/api/links/approve/:token", async (req, res) => {
 app.get("/api/search/songs", validateQuery(searchSongsQuerySchema), async (req, res) => {
   const { q } = res.locals.validatedQuery;
   try {
-    const rows = catalogue(await dbModule.publicLinks()).filter(s=>s.song_title.toLowerCase().includes(q.toLowerCase())).slice(0,30);
+    const rows = catalogue(await dbModule.publicLinks()).filter(s=>[s.song_title,s.singer,s.composer].some(v=>v?.toLowerCase().includes(q.toLowerCase()))).slice(0,30);
     res.json(rows);
   } catch (err) {
     console.error("search-songs failed:", err);
@@ -519,8 +535,10 @@ app.post("/api/test-notify", sensitiveLimiter, requireAdmin, async (req, res) =>
 // stats endpoint (admin-only)
 app.get("/api/stats", adminLimiter, requireAdmin, async (req, res) => {
   try {
-    const stats = await dbModule.getVisitStats();
-    res.json(stats);
+    const days=Number(req.query.days || 30);
+    if (![7,30,90].includes(days)) return res.sendStatus(400);
+    const stats = await dbModule.getVisitStats(days);
+    res.set("Cache-Control","private, no-store").json(stats);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "stats-error" });

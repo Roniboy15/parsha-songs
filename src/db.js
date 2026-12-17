@@ -3,6 +3,8 @@
 // Use SQLite locally (when DATABASE_URL is NOT set)
 
 import process from "node:process";
+import { editPlan } from "./song-edit.js";
+import { visitReport } from "./visits.js";
 
 const usePg = !!process.env.DATABASE_URL;
 
@@ -130,6 +132,18 @@ if (usePg) {
   `);
 }
 
+// Additive migration for both fresh installs and the original Render database.
+for (const [table, columns] of Object.entries({
+  songs: ["singer","composer"], visits: ["country","device","entry"]
+})) {
+  for (const column of columns) {
+    if (usePg) await pgPool.query('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' TEXT');
+    else if (!sqliteDb.pragma('table_info('+table+')').some(c=>c.name===column)) {
+      sqliteDb.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT');
+    }
+  }
+}
+
 // ---------- helper functions (same names for both backends) ----------
 
 // find song by (title, version)
@@ -167,18 +181,18 @@ async function findSongByTitleUrl(title, external_url) {
 }
 
 // insert song
-async function insertSong(id, title, version, external_url) {
+async function insertSong(id, title, version, external_url, singer=null, composer=null) {
   if (usePg) {
     await pgPool.query(
-      `INSERT INTO songs (id, title, version, external_url) VALUES ($1, $2, $3, $4)`,
-      [id, title, version || null, external_url || null]
+      `INSERT INTO songs (id, title, version, external_url, singer, composer) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, title, version || null, external_url || null, singer || null, composer || null]
     );
   } else {
     sqliteDb
       .prepare(
-        "INSERT INTO songs (id, title, version, external_url) VALUES (?, ?, ?, ?)"
+        "INSERT INTO songs (id, title, version, external_url, singer, composer) VALUES (?, ?, ?, ?, ?, ?)"
       )
-      .run(id, title, version || null, external_url || null);
+      .run(id, title, version || null, external_url || null, singer || null, composer || null);
   }
 }
 
@@ -268,7 +282,7 @@ async function getLinksByTanach(book_id, chapter, options = {}) {
              l.status,
              l.approved_at,
              l.added_at,
-             s.title AS song_title,
+             s.title AS song_title, s.singer, s.composer,
              s.external_url AS song_url
       FROM links l
       JOIN songs s ON l.song_id = s.id
@@ -293,7 +307,7 @@ async function getLinksByTanach(book_id, chapter, options = {}) {
              l.status,
              l.approved_at,
              l.added_at,
-             s.title AS song_title,
+             s.title AS song_title, s.singer, s.composer,
              s.external_url AS song_url
       FROM links l
       JOIN songs s ON l.song_id = s.id
@@ -326,7 +340,7 @@ async function approveLinkByToken(token) {
          WHERE approval_token = $1
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.external_url AS song_url
+      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -362,7 +376,7 @@ async function approveLinkById(id) {
          WHERE id = $1
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.external_url AS song_url
+      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -381,7 +395,7 @@ async function approveLinkById(id) {
     if (!info.changes) return null;
     return sqliteDb
       .prepare(
-        `SELECT l.*, s.title AS song_title, s.external_url AS song_url
+        `SELECT l.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
            FROM links l
            JOIN songs s ON l.song_id = s.id
           WHERE l.id = ?`
@@ -403,7 +417,7 @@ async function rejectLinkById(id) {
          WHERE id = $1
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.external_url AS song_url
+      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -422,7 +436,7 @@ async function rejectLinkById(id) {
     if (!info.changes) return null;
     return sqliteDb
       .prepare(
-        `SELECT l.*, s.title AS song_title, s.external_url AS song_url
+        `SELECT l.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
            FROM links l
            JOIN songs s ON l.song_id = s.id
           WHERE l.id = ?`
@@ -431,49 +445,51 @@ async function rejectLinkById(id) {
   }
 }
 
-// Fetch a pending link with song data (admin)
+const linkFields=`l.id, l.song_id, l.extras, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
+  s.title AS song_title, s.singer, s.composer, s.external_url AS song_url`;
+const sharedSong=`EXISTS(SELECT 1 FROM links AS other
+  WHERE other.song_id=l.song_id AND other.id<>l.id AND other.status IN ('approved','pending')) AS shared`;
+
 async function getPendingLinks() {
-  if (usePg) {
-    const { rows } = await pgPool.query(
-      `
-      SELECT l.id, l.extras,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title,
-             s.external_url AS song_url
-        FROM links l
-        JOIN songs s ON l.song_id = s.id
-       WHERE l.status = 'pending'
-       ORDER BY l.added_at ASC
-      `
-    );
-    return rows;
-  } else {
-    return sqliteDb
-      .prepare(
-        `
-        SELECT l.id, l.extras,
-               l.parasha_id,
-               l.target_kind,
-               l.target_id,
-               l.verse_ref,
-               l.status,
-               l.approved_at,
-               l.added_at,
-               s.title AS song_title,
-               s.external_url AS song_url
-          FROM links l
-          JOIN songs s ON l.song_id = s.id
-         WHERE l.status = 'pending'
-         ORDER BY l.added_at ASC
-        `
-      )
-      .all();
+  const sql=`SELECT ${linkFields}, ${sharedSong}, l.status, l.added_at
+    FROM links l JOIN songs s ON l.song_id=s.id WHERE l.status='pending' ORDER BY l.added_at ASC`;
+  return usePg ? (await pgPool.query(sql)).rows : sqliteDb.prepare(sql).all();
+}
+
+export async function editSong(linkId,body) {
+  const where=body.pending ? "l.id=? AND l.status='pending'" :
+    "l.status='approved' AND l.song_id=(SELECT song_id FROM links WHERE id=? AND status='approved')";
+  const sql=`SELECT ${linkFields}, ${sharedSong} FROM links l JOIN songs s ON l.song_id=s.id
+    WHERE ${where} ORDER BY l.added_at DESC, l.id DESC`;
+  if (!usePg) {
+    return sqliteDb.transaction(()=>{
+      const plan=editPlan(sqliteDb.prepare(sql).all(linkId),body);
+      if (plan.error) return plan;
+      for (const [statement,params] of plan.changes) sqliteDb.prepare(statement).run(...params);
+      return {ok:true};
+    }).immediate();
+  }
+  const client=await pgPool.connect();
+  const query=(statement,params)=>{
+    let i=0;
+    return client.query(statement.replace(/\?/g,()=>"$"+(++i)),params);
+  };
+  try {
+    await client.query("BEGIN");
+    const {rows}=await query(sql+" FOR UPDATE OF s,l",[linkId]);
+    const plan=editPlan(rows,body);
+    if (plan.error) {
+      await client.query("ROLLBACK");
+      return plan;
+    }
+    for (const args of plan.changes) await query(...args);
+    await client.query("COMMIT");
+    return {ok:true};
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
@@ -526,47 +542,24 @@ export async function getTotalSongs() {
   }
 }
 
-// helper to record a visit
-export async function recordVisit(ip, userAgent) {
-  if (usePg) {
-    await pgPool.query(
-      `INSERT INTO visits (ip, user_agent) VALUES ($1, $2)`,
-      [ip, userAgent]
-    );
-  } else {
-    sqliteDb.prepare(
-      `INSERT INTO visits (ip, user_agent) VALUES (?, ?)`
-    ).run(ip, userAgent);
-  }
+export async function recordVisit(id,country,device,entry) {
+  const params=[id,country,device,entry];
+  const insert="INSERT INTO visits (ip,country,device,entry) VALUES ";
+  if (usePg) await pgPool.query(insert+"($1,$2,$3,$4)",params);
+  else sqliteDb.prepare(insert+"(?,?,?,?)").run(...params);
 }
 
-// helper to get visit stats
-export async function getVisitStats() {
-  if (usePg) {
-    const totalRes = await pgPool.query(`SELECT COUNT(*) as total FROM visits`);
-    const uniqueRes = await pgPool.query(`SELECT COUNT(DISTINCT ip) as unique_count FROM visits`);
-    const todayRes = await pgPool.query(`
-      SELECT COUNT(*) as today FROM visits 
-      WHERE visited_at >= NOW() - INTERVAL '1 day'
-    `);
-    return {
-      total: parseInt(totalRes.rows[0].total),
-      unique: parseInt(uniqueRes.rows[0].unique_count),
-      today: parseInt(todayRes.rows[0].today),
-    };
-  } else {
-    const total = sqliteDb.prepare(`SELECT COUNT(*) as total FROM visits`).get();
-    const unique = sqliteDb.prepare(`SELECT COUNT(DISTINCT ip) as unique_count FROM visits`).get();
-    const today = sqliteDb.prepare(`
-      SELECT COUNT(*) as today FROM visits 
-      WHERE visited_at >= datetime('now', '-1 day')
-    `).get();
-    return {
-      total: total.total,
-      unique: unique.unique_count,
-      today: today.today,
-    };
-  }
+export async function getVisitStats(days=30) {
+  const hour=usePg ? "FLOOR(EXTRACT(EPOCH FROM visited_at)/3600)" : "CAST(strftime('%s',visited_at)/3600 AS INTEGER)";
+  const since=usePg ? "NOW() - INTERVAL '1 day'" : "datetime('now','-1 day')";
+  const windowStart=usePg ? "NOW() - ($1 * INTERVAL '1 day')" : "datetime('now',?)";
+  const totals=`SELECT COUNT(*) AS total, COUNT(CASE WHEN visited_at>=${since} THEN 1 END) AS today,
+    COUNT(DISTINCT ip) AS unique_count FROM visits`;
+  const group=`SELECT ${hour} AS hour, ip, country, device, entry, user_agent AS agent, COUNT(*) AS n
+    FROM visits WHERE visited_at>=${windowStart} GROUP BY 1,2,3,4,5,6`;
+  const sum=usePg ? (await pgPool.query(totals)).rows[0] : sqliteDb.prepare(totals).get();
+  const rows=usePg ? (await pgPool.query(group,[days+1])).rows : sqliteDb.prepare(group).all("-"+(days+1)+" days");
+  return {total:Number(sum.total),today:Number(sum.today),unique:Number(sum.unique_count),period:visitReport(rows,days)};
 }
 
 export {
@@ -587,8 +580,7 @@ export {
 
 // Only approved links, never moderation tokens or contributor data.
 export async function publicLinks(id) {
-  const query = `SELECT l.id, l.song_id, l.extras, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
-      s.title AS song_title, s.external_url AS song_url
+  const query = `SELECT ${linkFields}
     FROM links l JOIN songs s ON s.id = l.song_id WHERE l.status = 'approved'`
     + (id ? ' AND l.id = ' + (usePg ? '$1' : '?') : '')
     + ' ORDER BY l.added_at DESC, l.id DESC';

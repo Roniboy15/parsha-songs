@@ -428,7 +428,7 @@
     {
       "id": "shemini",
       "name_en": "Shemini",
-      "name_he": null,
+      "name_he": "שמיני",
       "book": "vayikra",
       "book_en": "Vayikra / Leviticus",
       "book_he": "ויקרא",
@@ -474,7 +474,7 @@
     {
       "id": "acharei-mot",
       "name_en": "Acharei Mot",
-      "name_he": null,
+      "name_he": "אחרי מות",
       "book": "vayikra",
       "book_en": "Vayikra / Leviticus",
       "book_he": "ויקרא",
@@ -571,7 +571,7 @@
     {
       "id": "naso",
       "name_en": "Naso",
-      "name_he": null,
+      "name_he": "נשא",
       "book": "bamidbar",
       "book_en": "Bamidbar / Numbers",
       "book_he": "במדבר",
@@ -583,7 +583,7 @@
     {
       "id": "behaalotecha",
       "name_en": "Behaalotecha",
-      "name_he": null,
+      "name_he": "בהעלותך",
       "book": "bamidbar",
       "book_en": "Bamidbar / Numbers",
       "book_he": "במדבר",
@@ -595,7 +595,7 @@
     {
       "id": "shelach",
       "name_en": "Shelach",
-      "name_he": null,
+      "name_he": "שלח־לך",
       "book": "bamidbar",
       "book_en": "Bamidbar / Numbers",
       "book_he": "במדבר",
@@ -675,7 +675,7 @@
     {
       "id": "matot",
       "name_en": "Matot",
-      "name_he": "מטות-מסעי",
+      "name_he": "מטות",
       "book": "bamidbar",
       "book_en": "Bamidbar / Numbers",
       "book_he": "במדבר",
@@ -692,7 +692,7 @@
     {
       "id": "masei",
       "name_en": "Masei",
-      "name_he": "מטות-מסעי",
+      "name_he": "מסעי",
       "book": "bamidbar",
       "book_en": "Bamidbar / Numbers",
       "book_he": "במדבר",
@@ -760,7 +760,7 @@
     {
       "id": "reeh",
       "name_en": "Reeh",
-      "name_he": null,
+      "name_he": "ראה",
       "book": "devarim",
       "book_en": "Devarim / Deuteronomy",
       "book_he": "דברים",
@@ -789,7 +789,7 @@
     {
       "id": "ki-tetze",
       "name_en": "Ki Tetze",
-      "name_he": null,
+      "name_he": "כי־תצא",
       "book": "devarim",
       "book_en": "Devarim / Deuteronomy",
       "book_he": "דברים",
@@ -835,7 +835,7 @@
     {
       "id": "vayelech",
       "name_en": "Vayelech",
-      "name_he": null,
+      "name_he": "וילך",
       "book": "devarim",
       "book_en": "Devarim / Deuteronomy",
       "book_he": "דברים",
@@ -847,7 +847,7 @@
     {
       "id": "haazinu",
       "name_en": "Haazinu",
-      "name_he": null,
+      "name_he": "האזינו",
       "book": "devarim",
       "book_en": "Devarim / Deuteronomy",
       "book_he": "דברים",
@@ -859,7 +859,7 @@
     {
       "id": "vezot-haberachah",
       "name_en": "Vezot Haberachah",
-      "name_he": null,
+      "name_he": "וזאת הברכה",
       "book": "devarim",
       "book_en": "Devarim / Deuteronomy",
       "book_he": "דברים",

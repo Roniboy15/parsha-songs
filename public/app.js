@@ -1,3 +1,4 @@
+import { showStatistics } from "./statistics.js";
 import { previewPortions } from "./citations.js";
 import { platform, uniqueUrls, universalLink } from "./platforms.js";
 import { languages, translate, germanBooks } from "./i18n.js";
@@ -90,6 +91,11 @@ function orderedRefs(row) {
   return [...row.references].sort((a,b)=>Number(isSelected(b))-Number(isSelected(a)));
 }
 
+function credits(row) {
+  const parts=["singer","composer"].filter(k=>row[k]).map(k=>`<span>${t(k)} · <bdi>${esc(row[k])}</bdi></span>`);
+  return parts.length?`<div class="byline">${parts.join("")}</div>`:"";
+}
+
 function songCard(row, open = false, context = false) {
   const m = media(row.urls[0]);
   const title = esc(row.song_title);
@@ -100,14 +106,15 @@ function songCard(row, open = false, context = false) {
   return `<article class="song" data-id="${row.id}">
     <div class="song-top">
       <button type="button" class="cover-btn" data-action="listen" aria-label="${t("listen")} – ${title}">${cover(m)}</button>
-      <div class="song-text"><h3><button dir="auto" data-action="toggle">${title}</button></h3>
+      <div class="song-text"><h3><button dir="auto" data-action="toggle">${title}</button></h3>${credits(row)}
         ${lead.length?`<div class="reference">${icon("book",16)}<span>${lead.join(" · ")}
         ${remaining?`<button class="rest" dir="ltr" data-action="toggle" aria-label="${t("verses")} +${remaining}">+${remaining}</button>`:""}</span></div>`:""}</div>
       <button type="button" class="listen" data-action="listen" aria-label="${t("choose")} – ${title}" aria-haspopup="dialog">
         ${icon("play",16)}<span>${t("listen")}</span>${icon("down",15)}</button>
-      ${admin ? `<button class="danger" data-action="remove">${t("remove")}</button>` : ""}
       <button class="toggle" data-action="toggle" aria-label="${t("verses")} · ${title}" aria-expanded="${open}" aria-controls="v${row.id}">${icon("down",21)}</button>
     </div>
+    ${admin ? `<div class="admin-actions"><button class="link" data-action="edit">${t("edit")}</button>
+      <button class="danger" data-action="remove">${t("remove")}</button></div>` : ""}
     <div class="passage" id="v${row.id}" ${open?"":"hidden"}></div>
   </article>`;
 }
@@ -118,17 +125,17 @@ function loadPassage(el) {
   const refs=orderedRefs(row);
   el.innerHTML=refs.map(r=>`<section class="citation">
     ${refs.length>1?`<div class="reference">${icon("book",16)}<span>${refLabel(r)}</span></div>`:""}
-    <div class="verse-text" data-link="${r.id}" data-position="${r.position}">
+    <div class="verse-text" data-link="${r.id}" data-position="${r.position}" data-revision="${row.revision}">
       ${r.source.ref ? loading : `<p class="notice">${esc(r.verse_ref) || t("missing")}</p>`}
     </div></section>`).join("")+
-    (refs.some(r=>lookup(r.parasha_id)) ? `<button class="link extend" data-action="extend">${icon("plus",15)}${t("extra")}</button>`:"");
+    (!admin ? `<button class="link extend" data-action="extend">${icon("plus",15)}${t("extra")}</button>`:"");
   for (const child of el.querySelectorAll(".verse-text:has(.loader)")) loadVerse(child);
 }
 
 async function loadVerse(el) {
   el.innerHTML=loading;
   try {
-    const result=await api(`/api/passage/${el.dataset.link}?lang=${lang}&position=${el.dataset.position}`);
+    const result=await api(`/api/passage/${el.dataset.link}?lang=${lang}&position=${el.dataset.position}&v=${el.dataset.revision}`);
     if (!el.isConnected) return;
     const lines = key => result.verses.map(v =>
       `<span><sup dir="ltr">${esc(v.number)}</sup>${esc(v[key] || t("untranslated"))}</span>`).join(" ");
@@ -192,7 +199,7 @@ function results() {
   const names = p => p ? [p.name_he,p.name_en,p.book_he,p.book_en,book(p.bookName),p.name_en.replaceAll("sh","sch").replaceAll("V","W")] : [];
   let html = "";
   if (page==="search") {
-    const rows = library.songs.filter(s => includes(s.song_title) || s.references.some(r=>includes(
+    const rows = library.songs.filter(s => includes(s.song_title,s.singer,s.composer) || s.references.some(r=>includes(
       r.hebrew,...names(lookup(r.parasha_id)),r.verse_ref, r.source.book+" "+r.source.numbers,
       book(r.source.book)+" "+r.source.numbers,library.books[r.source.book]+" "+r.source.numbers)));
     html = rows.slice(0,listLimit).map(s=>songCard(s,false,true)).join("");
@@ -229,7 +236,7 @@ function platformAnchor(service, url, description="") {
 
 async function choosePlatform(row) {
   const universal=universalLink(row.urls);
-  const term=encodeURIComponent(row.song_title);
+  const term=encodeURIComponent([row.song_title,row.singer].filter(Boolean).join(" "));
   const searches=[
     ["Spotify","https://open.spotify.com/search/"+term],
     ["Apple Music","https://music.apple.com/us/search?term="+term],
@@ -262,118 +269,176 @@ async function choosePlatform(row) {
   } catch { if (slot.isConnected) draw(); }
 }
 
-function addSong(existing) {
+function portionOptions(selectedId, editing) {
+  const groups=new Map();
+  for (const p of library.portions) {
+    const title=lang==="he"? p.book_he : p.book_en.split(" / ")[0]+" · "+p.book_he;
+    if (!groups.has(title)) groups.set(title,[]);
+    groups.get(title).push([p.id,name(p)+(lang==="he"?"":" · "+p.name_he)]);
+  }
+  if (editing) groups.set(t("otherBooks"),library.tanach.map(b=>["book-"+b.id,book(b.title_en)]));
+  const option=([id,label])=>`<option value="${esc(id)}" ${selectedId===id?"selected":""}>${esc(label)}</option>`;
+  return option(["",t("unassigned")])+[...groups].map(([label,items])=>
+    `<optgroup label="${esc(label)}">${items.map(option).join("")}</optgroup>`).join("");
+}
+
+function addSong(existing, editing=false, pending=false) {
+  const extending=existing && !editing;
+  const locked=editing && pending && existing.shared;
   const optional = `<small>(${t("optional")})</small>`;
   const initial=existing && orderedRefs(existing).find(r=>lookup(r.parasha_id));
-  modal(t(existing?"extra":"add"),`<form id="submitSong">
-    ${existing ? `<div class="existing">
+  const field=(id,max)=>`<label>${t(id)} ${id==="title"?"":optional}
+    <input name="${id}" maxlength="${max}" dir="auto" ${id==="title"?"required autofocus":""}
+      value="${esc(existing?.[id==="title"?"song_title":id])}" ${locked?"readonly":""}></label>`;
+  modal(t(editing?"edit":extending?"extra":"add"),`<form id="submitSong">
+    ${extending ? `<div class="existing">
       <strong dir="auto">${esc(existing.song_title)}</strong>
       <small>${listRefs(orderedRefs(existing))}</small>
       <small>${existing.urls.map(u=>esc(platform(u).service || new URL(u).hostname)).join(" · ")}</small></div>` :
-      `<label>${t("title")}<input name="title" maxlength="200" required dir="auto" autofocus></label>`}
+      `${locked?`<small>${t("sharedNotice")}</small>`:""}${field("title",200)}
+      <div class="artists">${field("singer",160)}${field("composer",160)}</div>`}
     <div class="url-group">
-      ${existing ? "" : `<label>${t("url")} ${optional}<input type="url" name="url" maxlength="2048" placeholder="https://…" dir="ltr"></label>
-      <small>${t("linkHelp")}</small>`}
+      ${extending ? "" : `<label>${t("url")} ${optional}<input type="url" name="url" maxlength="2048" placeholder="https://…" dir="ltr"
+        value="${esc(existing?.song_url)}" ${locked?"readonly":""}></label>
+      ${editing?"":`<small>${t("linkHelp")}</small>`}`}
       <div id="extraUrls"></div>
       <button type="button" class="link" id="newUrl">${icon("plus",16)}${t("moreLinks")}</button>
     </div>
     <div id="entries"></div>
     <button type="button" class="link" id="newRef">${icon("plus",17)}${t("addVerse")}</button>
     <div class="message" role="alert"></div>
-    <button class="primary" type="submit">${icon("plus",19)}${t(existing?"submitExtra":"submit")}</button>
+    <div class="form-send"><button class="primary" type="submit">${icon(editing?"check":"plus",19)}${t(editing?"save":extending?"submitExtra":"submit")}</button></div>
     ${admin?"":`<small>${t("explain")}</small>`}
   </form>`);
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
-  const message=form.querySelector(".message");
+  const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
+  let busy=false;
   const update=()=>{
-    $("#newUrl").hidden=$("#extraUrls").children.length>=8;
-    $("#newRef").hidden=entries.children.length>=40;
-    form.querySelector("[type=submit]").disabled=!!existing && !entries.children.length && !$("#extraUrls").children.length;
+    $("#newUrl").hidden=$("#extraUrls").children.length>=(editing?64:8);
+    $("#newRef").hidden=entries.children.length>=(editing?120:40);
+    submit.disabled=busy || (!!extending && ![...entries.children].some(g=>g.querySelector("select").value) && !$("#extraUrls").children.length);
     for (const group of entries.children) {
-      const p=lookup(group.querySelector("select").value);
-      const haft=group.querySelector(":checked[type=radio]").value==="haftarah";
-      const r=haft ? p.haftarot.diaspora[0].name : p.start;
+      const value=group.querySelector("select").value;
+      const p=lookup(value);
       const input=group.querySelector(".ref");
-      input.placeholder=t("range",r.match(/\d+:\d+/)?.[0] || "1:1");
       input.setCustomValidity("");
-      input.required=!!existing || entries.children.length>1;
-      group.querySelector(".opt").hidden=input.required;
-      const predicted=haft ? [] : previewPortions(library.portions,p,input.value);
-      group.querySelector(".hint").innerHTML=haft ? esc(r.replace(p.haftBook,book(p.haftBook))) :
+      group.querySelector(".ref-details").hidden=!value;
+      group.querySelector(".switch").hidden=!p;
+      if (!value) continue;
+      const haft=p && group.querySelector("input:checked").value==="haftarah";
+      const r=haft ? p.haftarot.diaspora[0].name : p?.start || "1:1";
+      input.placeholder=t("range",r.match(/\d+:\d+/)?.[0] || "1:1");
+      const predicted=haft || !p ? [] : previewPortions(library.portions,p,input.value);
+      group.querySelector(".hint").innerHTML=!p ? "" : haft ? esc(r.replace(p.haftBook,book(p.haftBook))) :
         predicted.length ? esc(t("appears",predicted.map(name).join(" · "))) : reference(readingRange([p]));
     }
   };
   const removeBtn=`<button type="button" class="discard" aria-label="${t("remove")}">${icon("close",18)}</button>`;
   let index=0;
-  function addEntry(p, kind="parasha", value="") {
+  function addEntry(id,kind="parasha",value="",origin=null,focus=false) {
     const idx=index++;
     const group=document.createElement("div");
     group.className="entry";
-    group.innerHTML=`<div class="entry-label"><label for="part${idx}">${t("portion")}</label>${idx || existing?removeBtn:""}</div>
-      <select name="portion${idx||""}" id="part${idx}">${library.portions.map(item=>`<option value="${item.id}" ${item===p?"selected":""}>${name(item)}${lang==="he"?"":" · "+item.name_he}</option>`).join("")}</select>
-      <div class="switch">
-        ${["parasha","haftarah"].map(k=>`<label><input type="radio" name="kind${idx||""}" value="${k}" ${kind===k?"checked":""}>${t(k==="parasha"?"portion":"haft")}</label>`).join("")}
+    group.origin=origin;
+    const removable=idx || extending || editing;
+    group.innerHTML=`<div class="entry-label"><label for="part${idx}">${t("portion")} ${optional}</label>${removable?removeBtn:""}</div>
+      <select name="portion${idx||""}" id="part${idx}">${portionOptions(id,editing)}</select>
+      <div class="ref-details"><div class="switch">
+        ${["parasha","haftarah"].map(k=>`<label><input type="radio" name="kind${idx||""}" value="${k}" ${(kind==="haftarah"?"haftarah":"parasha")===k?"checked":""}>${t(k==="parasha"?"portion":"haft")}</label>`).join("")}
       </div>
-      <label>${t("ref")} <span class="opt">${optional}</span>
-        <input class="ref" name="ref${idx||""}" maxlength="240" dir="ltr" aria-describedby="hint${idx}" value="${esc(value)}"></label>
+      <label>${t("ref")} ${optional}
+        <input class="ref" name="ref${idx||""}" maxlength="${editing?500:240}" dir="ltr" aria-describedby="hint${idx}" value="${esc(value)}"></label>
       <small class="hint" id="hint${idx}"></small>
-      ${!idx?`<small>${t("citeHelp")}</small>`:""}`;
+      ${!idx?`<small>${t("citeHelp")}</small>`:""}</div>`;
     entries.append(group);
-    if (idx || existing) {
-      group.querySelector(".discard").onclick=()=>{group.remove();update();};
-      group.querySelector(".ref").focus();
-    }
-    update();
+    if (removable) group.querySelector(".discard").onclick=()=>{group.remove();update();};
+    if (focus) group.querySelector("select").focus();
   }
-  if (!existing) addEntry(selected[0]);
-  else update();
-  $("#newRef").onclick=()=>{
-    const previous=entries.lastElementChild;
-    if (previous) addEntry(lookup(previous.querySelector("select").value),previous.querySelector("input:checked").value);
-    else addEntry(lookup(initial.parasha_id),initial.target_kind);
-  };
-  $("#newUrl").onclick=()=>{
+  function addUrl(value="") {
     const line=document.createElement("div");
-    line.innerHTML=`<input type="url" required maxlength="2048" dir="ltr" placeholder="https://…" aria-label="${t("url")}">${removeBtn}`;
+    line.innerHTML=`<input type="url" maxlength="2048" dir="ltr" value="${esc(value)}" placeholder="https://…" aria-label="${t("url")}">${removeBtn}`;
     $("#extraUrls").append(line);
     line.querySelector(".discard").onclick=()=>{line.remove();update();};
-    line.querySelector("input").focus();
+    if (!value) line.querySelector("input").focus();
+  }
+  if (editing) {
+    for (const url of existing.urls) if (url!==existing.song_url) addUrl(url);
+    for (const sub of existing.submissions) for (const [position,r] of sub.references.entries()) {
+      if (r.parasha_id==="unassigned") continue;
+      const selected=lookup(r.parasha_id)?.id || "book-"+(r.target_kind==="tehilim"?"psalms":r.parasha_id);
+      addEntry(selected,r.target_kind,r.verse_ref,{id:sub.id,position,original:r,selected});
+    }
+    if (!entries.children.length) addEntry("");
+  } else if (!extending) addEntry(["detail","home"].includes(page)?selected[0].id:"");
+  update();
+  $("#newRef").onclick=()=>{
+    const prev=entries.lastElementChild;
+    const id=prev?.querySelector("select").value || initial?.parasha_id || selected[0].id;
+    addEntry(id,prev?.querySelector("input:checked").value || initial?.target_kind,"",null,true);
     update();
   };
+  $("#newUrl").onclick=()=>{addUrl();update();};
   form.oninput=()=>{message.textContent="";update();};
   form.onsubmit=async e=>{
     e.preventDefault();
-    const song={title:existing?.song_title || fields.title.value.trim(), external_url:fields.url?.value.trim() || null,
-      urls:[...form.querySelectorAll("#extraUrls input")].map(el=>el.value.trim())};
-    const references=[...entries.children].map(group=>({
-      parasha_id:group.querySelector("select").value,
-      target_kind:group.querySelector("input:checked").value,
-      verse_ref:group.querySelector(".ref").value.trim() || null
-    }));
-    const submit=form.querySelector("[type=submit]");
+    if (busy) return;
+    const song={title:extending?existing.song_title:fields.title.value.trim(),
+      singer:fields.singer?.value.trim() || null, composer:fields.composer?.value.trim() || null,
+      external_url:fields.url?.value.trim() || null,
+      urls:[...form.querySelectorAll("#extraUrls input")].map(el=>el.value.trim()).filter(Boolean)};
+    const active=[...entries.children].filter(group=>group.querySelector("select").value);
+    const references=active.map(group=>{
+      const key=group.querySelector("select").value, origin=group.origin;
+      const verse_ref=group.querySelector(".ref").value.trim() || null;
+      const legacy=origin?.original.target_kind==="tehilim" && origin.selected===key && verse_ref===origin.original.verse_ref;
+      return {id:origin?.id,position:origin?.position,verse_ref,
+        parasha_id:legacy?origin.original.parasha_id:key.replace(/^book-/,""),
+        target_kind:legacy?"tehilim":key.startsWith("book-")?"tanach":group.querySelector("input:checked").value};
+    });
+    busy=true;
     submit.disabled=true;
     message.textContent="";
     try {
+      if (editing) {
+        await api("/api/admin/links/"+existing.id,{song,references,pending,revision:existing.revision},"PUT");
+        if (form.isConnected) dialog.close();
+        await refreshAdmin();
+        toast(t("saved"));
+        return;
+      }
       const response=await api("/api/links",{song,references,existing_link_id:existing?.id});
       if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t(response.status==="approved"?"published":"thanksText")}</p>
         <button class="primary" data-action="close">${t("close")}</button>`);
-      if (response.status==="approved") await init();
+      if (response.status==="approved") await refreshAdmin();
     } catch(err) {
-      const key={"invalid-reference":"invalidRef","duplicate":"duplicate","conflicting-songs":"conflict","too-many-references":"tooMany"}[err.message];
-      const field=entries.children[err.index]?.querySelector(".ref");
+      const key={"invalid-reference":"invalidRef","duplicate":"duplicate","conflicting-songs":"conflict","too-many-references":"tooMany",
+        "missing-song":"stale","stale-song":"stale","shared-song":"sharedNotice"}[err.message];
+      const field=active[err.index]?.querySelector(".ref");
       const text=t(key || (err.status===429?"wait":err.status===400?"invalid":"error"));
       if (field) {
         field.focus();
         field.setCustomValidity(text);
         field.reportValidity();
       } else message.textContent=text;
-    } finally {submit.disabled=false;}
+    } finally {busy=false;submit.disabled=false;}
   };
 }
 
 function listRefs(refs) {
-  return refs.map(r=>[lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id,
+  return refs.map(r=>[lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id==="unassigned"?t("unassigned"):r.parasha_id,
     r.target_kind==="haftarah"?t("haft"):"",r.verse_ref].filter(Boolean).map(esc).join(" · ")).join("<br>");
+}
+
+let pending=[];
+async function refreshAdmin() {
+  const query=adminPage ? $("#query")?.value : "";
+  const limit=listLimit;
+  await init();
+  if (adminPage && $("#query")) {
+    $("#query").value=query || "";
+    listLimit=limit;
+    results();
+  }
 }
 
 async function showAdmin() {
@@ -392,16 +457,20 @@ async function showAdmin() {
     };
     return;
   }
-  const [pending,stats] = await Promise.all([api("/api/admin/links/pending"),api("/api/stats")]);
+  pending=await api("/api/admin/links/pending");
   main.innerHTML = `<div class="heading"><h2>${t("review")}</h2><button class="link" data-action="logout">${t("logout")}</button></div>
-    <p>${t("visits")} ${stats.total} · ${t("today")} ${stats.today} · ${t("unique")} ${stats.unique}</p>
-    <h3>${t("pending")} (${pending.length})</h3>
+    <div class="admin-jump"><a class="link" href="#pending">${t("pending")} (${pending.length}) ${icon("down",15)}</a>
+      <a class="link" href="#allSongs">${t("all")} (${library.songs.length}) ${icon("down",15)}</a></div>
+    <section id="statistics"></section>
+    <h3 id="pending">${t("pending")} (${pending.length})</h3>
     ${pending.map(s=>`<article class="review" data-id="${s.id}">
-      <strong>${esc(s.song_title)}</strong><p>${listRefs(s.references)}</p>
+      <strong dir="auto">${esc(s.song_title)}</strong>${credits(s)}<p>${listRefs(s.references)}</p>
       ${s.urls.map(u=>platformAnchor(null,u)).join("")}
       <div class="actions"><button class="primary" data-action="approve">${t("approve")}</button>
+      <button class="link" data-action="editPending">${t("edit")}</button>
       <button class="danger" data-action="reject">${t("reject")}</button></div></article>`).join("")}
-    <h3>${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
+    <h3 id="allSongs">${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
+  showStatistics($("#statistics"),lang,t);
   $("#query").oninput = results;
   results();
 }
@@ -460,13 +529,15 @@ document.addEventListener("click",async e=>{
       case "toggle": setOpen(article,article.querySelector(".passage").hidden); break;
       case "listen": await choosePlatform(findSong(article)); break;
       case "extend": addSong(findSong(article)); break;
+      case "edit": addSong(findSong(article),true); break;
+      case "editPending": addSong(pending.find(s=>s.id===Number(id)),true,true); break;
       case "retryVerse": await loadVerse(btn.closest(".verse-text")); break;
       case "more": listLimit+=12; results(); break;
       case "retry": main.innerHTML=loading; await init(); break;
       case "approve": case "reject":
         btn.disabled=true;
         await api(`/api/admin/links/${id}/${action}`,{});
-        await init(); break;
+        await refreshAdmin(); break;
       case "remove": {
         const song=findSong(article);
         modal(t("remove"),`<p>${t("removeGroup")}</p>${song.submissions.map(group=>
@@ -477,7 +548,7 @@ document.addEventListener("click",async e=>{
         if (confirm(t("removeConfirm"))) {
           await api("/api/links/"+btn.dataset.link,null,"DELETE");
           dialog.close();
-          await init();
+          await refreshAdmin();
         }
         break;
       case "logout": await api("/api/admin/logout",{}); location.replace("/"); break;

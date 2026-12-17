@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import { portions, parseReference, sourceFor, validForPortion } from "./readings.js";
 import { sectionsOf, splitInput } from "../public/citations.js";
 import { hebrewText } from "./media.js";
@@ -10,7 +11,10 @@ function clip(ref, portion, first, last) {
   return parseReference(interval,ref.book).numbers;
 }
 
+export const unassigned = () => ({parasha_id:"unassigned",target_kind:"parasha",target_id:null,verse_ref:null});
+
 export function normalizeReferences(input) {
+  if (input.references?.length===0 && !input.existing_link_id) return [unassigned()];
   if (input.target_kind === "tanach") {
     return [{parasha_id:input.book_id, target_kind:"tanach", target_id:input.book_id+":"+input.chapter,
       verse_ref:input.verse_ref || null}];
@@ -26,7 +30,7 @@ export function normalizeReferences(input) {
       const entry = {parasha_id:section.id, target_kind:row.target_kind, target_id:target, verse_ref:verse};
       refs.set(JSON.stringify(entry),entry);
     };
-    if (!row.verse_ref && rows.length===1) {
+    if (!row.verse_ref && (rows.length===1 || input.optionalVerses)) {
       add(p,null);
       continue;
     }
@@ -80,9 +84,16 @@ export function catalogue(rows) {
       song.references.push({...entry,id:row.id,position,source,hebrew:hebrewText(source.ref)});
     }
   }
-  return [...songs.values()].map(song=>({
-    ...song, source:song.references[0].source, hebrew:song.references[0].hebrew
-  }));
+  return [...songs.values()].map(song=>{
+    const revision=createHash("sha256").update(JSON.stringify([song.song_title,song.singer,song.composer,song.song_url,
+      song.submissions.map(s=>[s.id,s.urls,s.references.map(r=>[r.parasha_id,r.target_kind,r.target_id,r.verse_ref])])
+    ])).digest("hex");
+    if (song.references.some(r=>r.parasha_id!=="unassigned")) {
+      song.references=song.references.filter(r=>r.parasha_id!=="unassigned");
+    }
+    const first=song.references[0];
+    return {...song,revision,source:first.source,hebrew:first.hebrew};
+  });
 }
 
 export function songsFor(songs, id, kind) {

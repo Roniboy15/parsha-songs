@@ -5,6 +5,10 @@ import { media } from "../public/ui.js";
 
 test("all 54 existing ids retain valid, contiguous Torah ranges", () => {
   assert.equal(portions.length,54);
+  assert.equal(new Set(portions.map(p=>p.name_he)).size,54);
+  assert.ok(portions.every(p=>/[א-ת]/.test(p.name_he)));
+  assert.equal(portions.find(p=>p.id==="matot").name_he,"מטות");
+  assert.equal(portions.find(p=>p.id==="masei").name_he,"מסעי");
   for (const p of portions) {
     assert.ok(validForPortion(parseReference(p.start,p.bookName),p));
     assert.ok(validForPortion(parseReference(p.end,p.bookName),p));

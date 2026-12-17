@@ -344,9 +344,73 @@ dialog:has(#submitSong){width:min(538px,calc(100% - 24px))}
   [dir=rtl] .extend{margin-inline-start:auto;margin-inline-end:0}
   .entry{padding:12px}
   #submitSong .link{min-height:34px}
-  #submitSong{gap:10px}
+  #submitSong{gap:9px}
+  #submitSong #newUrl{margin-top:0}
+  dialog:has(#submitSong) .modal-head{margin-bottom:13px}
   #submitSong small{font-size:12px}
   dialog:has(#submitSong){padding:18px}
   #submitSong .switch{margin:9px 0}
   .search-services a{padding:9px 8px}
 }
+
+/* Performer and composer credits */
+.byline{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:14px;color:#516990;margin-top:5px;overflow-wrap:anywhere}
+.byline bdi{color:#203e68;font-weight:550}
+.artists{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.artists label{min-width:0}
+#submitSong input[readonly]{background:#f2f6fc;color:var(--muted)}
+.ref-details>small{margin-top:5px}
+.ref-details>.switch[hidden]+label{display:block;margin-top:12px}
+.admin-actions{display:flex;gap:20px;justify-content:flex-end;border-top:1px solid var(--line);padding:6px 20px;background:#fafcff;border-radius:0 0 16px 16px}
+.admin-actions button{font-size:14px;min-height:38px}
+.review .actions{flex-wrap:wrap}
+.review{overflow-wrap:anywhere}
+.review p{margin:10px 0}
+#statistics{padding:24px;border:1px solid var(--line);background:white;border-radius:20px;box-shadow:var(--shadow)}
+.stats-head,.rank>div,.bounds,.days>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.stats-head h3{font-size:22px}
+.stats-head select{background:#f1f6ff;color:#1e50ab;font-size:14px;font-weight:600;padding:10px 12px;border-radius:11px;max-width:65%}
+.totals,.breakdowns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:20px 0 24px}
+.totals>div{display:flex;flex-direction:column;justify-content:space-between;background:#f3f7ff;border-radius:13px;padding:15px 18px}
+.totals>div:first-child{background:#e4edff;color:#164dcb}
+.totals b{font-size:28px;line-height:1.25;margin-top:4px}
+.totals small,.stat-note,.bounds{font-size:13px;color:#536789}
+.daily{height:82px;display:flex;gap:clamp(1px,.25vw,5px);align-items:end;border-bottom:1px solid #adc4e8;margin:14px 0 6px;background:repeating-linear-gradient(to top,transparent 0,transparent 26px,#eef3fd 26px,#eef3fd 27px)}
+.daily span{flex:1;background:#5985f2;border-radius:4px 4px 0 0;min-height:1px}
+.daily span:hover{background:var(--blue)}
+.stats-content h4{margin:0;font-size:16px}
+.stats-content summary,.stat-note a{color:#2458c8;cursor:pointer;font-size:13px;font-weight:550}
+.stats-content summary{padding-block:6px}
+.days{font-size:14px;max-height:180px;overflow:auto}
+.days>div{padding:6px;border-bottom:1px solid var(--line)}
+.breakdowns{grid-template-columns:repeat(3,minmax(0,1fr));gap:32px}
+.ranking>div{max-height:204px;overflow:auto}
+.rank{margin-top:12px;font-size:14px}
+.rank progress{display:block;height:5px;margin-top:5px;width:100%;border:0;border-radius:6px;overflow:hidden;accent-color:#5787ef;background:#edf2fc}
+.rank progress::-webkit-progress-bar{background:#edf2fc}
+.rank progress::-webkit-progress-value{background:#5787ef;border-radius:6px}
+.stat-note{display:block;border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:760px){
+  #statistics{padding:16px}
+  .totals{grid-template-columns:1fr 1fr;gap:8px}
+  .totals>div{padding:10px}
+  .totals b{font-size:24px}
+  .stats-head h3{font-size:18px}
+  .stats-head select{padding:8px;font-size:13px}
+  .breakdowns{grid-template-columns:1fr;gap:20px}
+  .artists{gap:9px}
+  .artists label,.artists label small{font-size:12px!important}
+  .byline{font-size:13px;gap:2px 10px}
+  .review .actions{gap:14px}
+  .review button{font-size:14px}
+  .admin-actions{padding-inline:13px}
+}
+
+.admin-jump{display:flex;flex-wrap:wrap;gap:10px 22px;margin:-2px 0 18px}
+.admin-jump a{font-size:14px;min-height:30px}
+#pending,#allSongs{scroll-margin-top:110px}
+.form-send{position:sticky;bottom:-28px;padding:9px 0 12px;margin:-8px 0;background:white;z-index:1;box-shadow:0 -6px 12px #ffffffdc}
+.form-send button{width:100%}
+#submitSong input,#submitSong select{scroll-margin-bottom:88px}
+#submitSong .discard,#newRef,#newUrl{scroll-margin-bottom:76px}
+@media(max-width:700px){.form-send{bottom:-18px}.admin-jump{gap:4px 16px}.admin-jump a{font-size:13px}}

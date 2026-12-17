@@ -26,7 +26,10 @@ export const searchSongsQuerySchema = z.object({
 });
 
 const musicUrl = z.string().trim().url().max(2048).refine(url=>!!platform(url));
+const credit=z.string().trim().max(160).optional().nullable();
 const songSchema = z.object({
+  singer: credit,
+  composer: credit,
   title: z.string().trim().min(1).max(200).transform(s=>s.replace(/[<>]/g, "").trim()).pipe(z.string().min(1)),
   version: z.string().trim().max(60).optional().nullable(),
   external_url: musicUrl.optional().nullable(),
@@ -35,14 +38,28 @@ const songSchema = z.object({
 
 const multiSubmission = z.object({
   song: songSchema,
+  parasha_id: z.never().optional(),
   existing_link_id: z.number().int().positive().optional(),
   references: z.array(z.object({
     parasha_id: z.string().trim().regex(idPattern),
     target_kind: z.enum(["parasha","haftarah"]),
     verse_ref: z.string().trim().max(240).nullable().optional()
-  })).max(40),
+  })).max(40).default([]),
   added_by: z.string().trim().max(80).optional().nullable()
-}).refine(body=>body.references.length || (body.existing_link_id && body.song.urls?.length));
+}).refine(body=>!body.existing_link_id || body.references.length || body.song.urls?.length);
+
+export const songEditSchema=z.object({
+  revision:z.string().length(64),
+  pending:z.boolean(),
+  song:songSchema.extend({urls:z.array(musicUrl).max(64)}),
+  references:z.array(z.object({
+    id:z.number().int().positive().optional(),
+    position:z.number().int().nonnegative().optional(),
+    parasha_id:z.string().trim().regex(idPattern),
+    target_kind:z.enum(["parasha","haftarah","tanach","tehilim"]),
+    verse_ref:z.string().trim().max(500).nullable()
+  })).max(120)
+});
 
 const singleSubmission = z
   .object({
