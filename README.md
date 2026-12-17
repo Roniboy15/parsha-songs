@@ -1,138 +1,27 @@
-# Parsha ↔ Songs
+# Parasha Songs
 
-A web application for discovering and sharing songs that connect to the Torah reading.
+Parasha Songs connects songs to the weekly Torah reading. Visitors can switch between German, English and Hebrew, browse 54 parashot, find approved songs, read their verses and submit new links. Hebrew uses a right-to-left layout. The calendar defaults to the Diaspora in Zurich time and can be switched to Israel in the footer.
 
-## Features
+## Development
 
-- View current week's Torah portion (via HebCal)
-- Browse all Parshiot (organized by the 5 books of the Torah)
-- NEW: Pick any Tanach book and chapter, and link songs to that chapter
-- Add songs with optional external links and verse references
-- Link songs to one of:
-  - Torah portion (parasha)
-  - Haftarah reading
-  - Tanach chapter (any book + chapter)
-- Smooth scrolling and loading indicator for better UX
-- Admin mode: delete links, moderate pending submissions, and view visit stats
+Use Node.js 24. Install dependencies with `npm ci`. Run `npm test`, then `npm start` and open [the local site](http://localhost:3000). Use `npm run dev` for automatic server restarts.
 
-## Tech Stack
+Without `DATABASE_URL`, the server creates a local SQLite database in the working directory. A fresh database contains no songs. The integration test uses its own temporary database and disables all external notifications.
 
-- Frontend: Vanilla JavaScript + HTML/CSS (no framework)
-- Backend: Node.js + Express
-- Database: SQLite locally, Postgres on Render (automatically selected)
-- External API: HebCal (current reading). Sefaria is not required at runtime; a static fallback list is used for Tanach books.
+## Deployment
 
-## Project Structure
+The existing Render web service runs the Node app and connects to Render Postgres via `DATABASE_URL`. The new interface uses the same tables and song IDs. Keep the existing database and environment settings. Build with `npm ci` and start with `npm start` or `node src/server.js`. The server listens on Render's `PORT`.
 
-```
-.
-├── data/
-│   └── parshiot.json           # Static data for all Torah portions
-├── src/
-│   ├── auth/
-│   │   └── session.js          # Session middleware
-│   ├── data/
-│   │   └── tanachFallback.js   # Static Tanach book list + chapter counts (no runtime API call)
-│   ├── middlewares/
-│   │   ├── adminAuth.js        # Admin guard
-│   │   ├── rateLimit.js        # Basic rate limiting
-│   │   └── validate.js         # Zod-based validators hook
-│   ├── validation/
-│   │   └── schemas.js          # Zod schemas (links, queries)
-│   ├── db.js                   # Database setup and helpers (SQLite / Postgres)
-│   └── server.js               # Express backend
-├── public/
-│   ├── index.html        # Main web interface
-│   └── styles.css        # Styling
-├── scripts/
-│   └── build-parshiot-from-hebcal.js    # Data builder
-└── package.json
-```
+* Set `NODE_ENV` to `production`. Use a persistent, random `SESSION_SECRET` and an independent `ADMIN_TOKEN`. Without a configured session secret the server generates one per process and sessions expire on restart.
+* Sign in at `/admin` to review submissions, remove associations, and view visit statistics. Public submissions stay pending until approved. The administration page has no navigation link and asks crawlers to skip indexing.
+* Optional notifications use `NOTIFY_EMAIL` with Brevo (`BREVO_API_KEY` and `NOTIFY_FROM`) or SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASS`). Alternatively configure `NOTIFY_WEBHOOK`.
+* Add `parasha-songs.com` to the existing Render service. At Namecheap, set the `@` A record to `216.24.57.1` and the `www` CNAME to `parsha-songs.onrender.com`. Replace the default parking and forwarding entries for those hostnames and preserve unrelated records. Follow [Render's Namecheap instructions](https://render.com/docs/configure-namecheap-dns) and verify both names in Render.
+* Once HTTPS is working, set `PUBLIC_BASE_URL` to `https://parasha-songs.com`. If configured, `APPROVAL_BASE_URL` takes precedence for email approval links.
 
-## Getting Started
+## Data and services
 
-1. Install dependencies:
-```bash
-npm install
-```
-
-2. Start the development server:
-```bash
-npm run dev
-```
-
-3. Open http://localhost:3000 in your browser
-
-Environment variables (optional):
-- ADMIN_TOKEN: string used for admin login
-- DATABASE_URL: Postgres connection string (set on Render); if absent, SQLite is used
-- APPROVAL_BASE_URL: optional; absolute base URL used when generating approval links in notification emails (falls back to PUBLIC_BASE_URL or request host)
-- SMTP_HOST/SMTP_USER/SMTP_PASS (optional): email notifications; otherwise a webhook or console log is used
-
-## Data Model
-
-### songs
-- `id` (uuid / text): primary key
-- `title` (text): song title (user-provided)
-- `version` (text, optional): not required by the UI; may exist for legacy data
-- `external_url` (text, optional): a single canonical URL for this song
-
-### links
-- `id` (serial / integer): primary key
-- `parasha_id` (text, not null):
-  - For parasha/haftarah targets: the parasha id
-  - For tanach targets: the book id (placeholder to satisfy NOT NULL)
-- `target_kind` (text): 'parasha' | 'haftarah' | 'tanach'
-- `target_id` (text, optional):
-  - For haftarah: the haftarah id
-  - For tanach: book-and-chapter key `"<book_id>:<chapter>"`
-- `song_id` (uuid / text): FK to `songs`
-- `verse_ref` (text, optional): freeform user input
-- `added_by` (text, optional)
-- `status` (text, default 'pending')
-- `added_at` (timestamp)
-
-Notes on song identity and links:
-- A song’s URL is stored on the `songs` table. If you add a link to an existing title and provide a URL, the stored song URL is updated and reused in all lists where that song appears.
-- The “total songs” counter shows COUNT of distinct songs linked (not total links).
-
-## API Endpoints
-
-Public
-- `GET /api/parshiot` — list all parshiot
-- `GET /api/current-reading?loc=diaspora|israel` — next Shabbat’s reading (via HebCal)
-- `GET /api/tanach/books` — list Tanach books with chapter counts (served from static fallback)
-- `GET /api/links?parasha_id=<id>&target_kind=parasha|haftarah` — list links for a parasha/haftarah
-- `GET /api/links-tanach?book_id=<id>&chapter=<n>` — list links for a Tanach chapter
-- `GET /api/total-songs` — total number of distinct songs linked
-
-Writes
-- `POST /api/links` — create a link to a song
-  - body: `{ parasha_id, target_kind, [target_id], [book_id], [chapter], song: { title, [external_url] }, [verse_ref], [added_by] }`
-
-Admin
-- `POST /api/admin/login` — body: `{ token }` (compares to `ADMIN_TOKEN`)
-- `POST /api/admin/logout`
-- `GET /api/admin/verify`
-- `GET /api/admin/links/pending` — list submissions waiting for approval
-- `POST /api/admin/links/:id/approve` — publish a pending submission
-- `POST /api/admin/links/:id/reject` — decline a pending submission (keeps record hidden)
-- `DELETE /api/links/:id` — delete a link
-- `DELETE /api/songs/:id` — delete a song (and its links)
-- `GET /api/stats` — basic visit stats
-
-Public approval flow
-- `GET /api/links/approve/:token` — approve a pending submission via emailed token (useful when moderating from email)
-
-## UX Notes
-
-- You can link songs by:
-  - Loading this week’s parasha
-  - Picking from the parsha list (parasha/haftarah)
-  - Picking a Tanach book and chapter
-- The page scrolls down automatically to the results table after loading.
-- The three orange dots indicate a load is in progress.
-
-## Tanach Books
-
-At runtime the app serves a static fallback list of Tanach books and chapter counts from `src/data/tanachFallback.js`. No Sefaria API calls are needed.
+* `GET /api/library?loc=diaspora` returns the calendar, portion metadata and approved links. The interface searches this small catalogue locally. Older Tanach chapter associations remain searchable.
+* [Hebcal](https://hebcal.github.io/api/core/) supplies the weekly schedule and [leyning](https://hebcal.github.io/api/leyning/) supplies the verse ranges. Numeric positions map to existing IDs in `data/parshiot.json`. Holiday weeks advance to the next regular reading. Combined readings include both portions.
+* `GET /api/passage/:id?lang=de` returns Hebrew and the requested translation for a published association. Substitute `en` or `he` for English or Hebrew only. The server supports individual verses and ranges such as `45:3-4`. It preserves older free-text references.
+* The [Sefaria text API](https://developers.sefaria.org/reference/get-v3-texts) supplies Tanach with Nikkud, a German edition and JPS 1917. `data/passages.json` holds public-domain editions with their source metadata. New passages load on demand. To extend the offline set, run `node scripts/cache-passages.mjs https://parasha-songs.com/api/library`. The script skips complete entries and stops when rate limited.
+* Spotify covers use [oEmbed](https://developer.spotify.com/documentation/embeds/reference/oembed). YouTube thumbnails are displayed from YouTube. The song links open the original music platform. Fonts are served locally with their licences in `public/fonts`.

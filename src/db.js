@@ -653,26 +653,26 @@ export async function recordVisit(ip, userAgent) {
 export async function getVisitStats() {
   if (usePg) {
     const totalRes = await pgPool.query(`SELECT COUNT(*) as total FROM visits`);
-    const uniqueRes = await pgPool.query(`SELECT COUNT(DISTINCT ip) as unique FROM visits`);
+    const uniqueRes = await pgPool.query(`SELECT COUNT(DISTINCT ip) as unique_count FROM visits`);
     const todayRes = await pgPool.query(`
       SELECT COUNT(*) as today FROM visits 
       WHERE visited_at >= NOW() - INTERVAL '1 day'
     `);
     return {
       total: parseInt(totalRes.rows[0].total),
-      unique: parseInt(uniqueRes.rows[0].unique),
+      unique: parseInt(uniqueRes.rows[0].unique_count),
       today: parseInt(todayRes.rows[0].today),
     };
   } else {
     const total = sqliteDb.prepare(`SELECT COUNT(*) as total FROM visits`).get();
-    const unique = sqliteDb.prepare(`SELECT COUNT(DISTINCT ip) as unique FROM visits`).get();
+    const unique = sqliteDb.prepare(`SELECT COUNT(DISTINCT ip) as unique_count FROM visits`).get();
     const today = sqliteDb.prepare(`
       SELECT COUNT(*) as today FROM visits 
       WHERE visited_at >= datetime('now', '-1 day')
     `).get();
     return {
       total: total.total,
-      unique: unique.unique,
+      unique: unique.unique_count,
       today: today.today,
     };
   }
@@ -695,3 +695,14 @@ export {
   getPendingLinks,
   searchLinksBySongTitle,
 };
+
+// Only approved links, never moderation tokens or contributor data.
+export async function publicLinks(id) {
+  const query = `SELECT l.id, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
+      s.title AS song_title, s.external_url AS song_url
+    FROM links l JOIN songs s ON s.id = l.song_id WHERE l.status = 'approved'`
+    + (id ? ' AND l.id = ' + (usePg ? '$1' : '?') : '')
+    + ' ORDER BY l.added_at DESC, l.id DESC';
+  const params = id ? [id] : [];
+  return usePg ? (await pgPool.query(query, params)).rows : sqliteDb.prepare(query).all(...params);
+}

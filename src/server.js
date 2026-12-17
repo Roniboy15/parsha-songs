@@ -12,7 +12,8 @@ import { validateBody, validateQuery } from "./middlewares/validate.js";
 import { linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
 import { buildSessionMiddleware } from "./auth/session.js";
 import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
-// add import
+import { portions, currentReading, sourceFor, validForPortion, books } from "./readings.js";
+import { hebrewText, passage, spotifyCover } from "./media.js";
 import TANACH_FALLBACK from "./data/tanachFallback.js";
 const {
   findSongByTitleUrl,
@@ -27,8 +28,7 @@ const {
   getPendingLinks,
   searchLinksBySongTitle,
 } = dbModule;
-// try to find the DB object on common export names
-const db = dbModule.default || dbModule.db || dbModule;
+const db = dbModule.default;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,7 +49,7 @@ app.get("/apple-touch-icon.png", (req, res) => {
   res.type("image/png").sendFile(path.join(__dirname, "..", "public", "logo.png"));
 });
 
-// middleware to track visits (MOVE THIS HERE - before routes)
+// Count visits to the public landing page.
 app.use(async (req, res, next) => {
   // only track GET requests to main page
   if (req.method === "GET" && req.path === "/") {
@@ -67,35 +67,24 @@ app.use(async (req, res, next) => {
   next();
 });
 
-// serve static frontend (don't let static serve index.html so our GET / can inject token)
+// The public site and the private sign-in route share a shell.
 app.use(
   express.static(path.join(__dirname, "..", "public"), {
     index: false,
   })
 );
 
-app.get("/", async (req, res) => {
-  const html = await fs.readFile("public/index.html", "utf8");
+app.get(["/", "/admin"], async (req, res) => {
+  if (req.path === "/admin") res.set("X-Robots-Tag", "noindex, nofollow");
+  const html = await fs.readFile(path.join(__dirname, "..", "public", "index.html"), "utf8");
   res.type("html").send(html);
 });
 
 
-// helper to load our static file
-async function loadParshiot() {
-  const txt = await fs.readFile(
-    path.join(__dirname, "..", "data", "parshiot.json"),
-    "utf8"
-  );
-  return JSON.parse(txt).parshiot;
-}
-
-function getBaseUrl(req) {
-  const envUrl = process.env.APPROVAL_BASE_URL || process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL;
+function getBaseUrl() {
+  const envUrl = process.env.APPROVAL_BASE_URL || process.env.PUBLIC_BASE_URL || process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL;
   if (envUrl) return envUrl.replace(/\/$/, "");
-  const forwardedHost = req.get("x-forwarded-host");
-  const host = forwardedHost || req.get("host") || "localhost";
-  const proto = req.get("x-forwarded-proto") || req.protocol || "https";
-  return `${proto}://${host}`.replace(/\/$/, "");
+  return process.env.RENDER ? "https://parasha-songs.com" : "http://localhost:" + PORT;
 }
 
 function escapeHtml(value) {
@@ -117,64 +106,9 @@ function escapeHtml(value) {
   });
 }
 
-// add safe fetch polyfill (Node < 18)
-const fetch = globalThis.fetch ?? (await import("node-fetch")).default;
-
-// NEW: Sefaria Tanach books cache and helpers
-let tanachCache = { data: null, fetchedAt: 0 };
-const TANACH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-
-function normalizeId(title) {
-  return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
-
-async function getBookChapterCount(englishTitle) {
-  const idxUrl = `https://www.sefaria.org/api/index/${encodeURIComponent(englishTitle)}`;
-  const r = await fetch(idxUrl, { headers: { "Accept": "application/json" } });
-  if (!r.ok) throw new Error(`Index fetch failed for ${englishTitle}: ${r.status}`);
-  const data = await r.json();
-
-  // Prefer schema.lengths[0]; fallbacks for odd schemas
-  let chapters = null;
-  const lengths = data?.schema?.lengths || data?.lengths || null;
-  if (Array.isArray(lengths) && lengths.length) chapters = lengths[0];
-
-  if (!chapters && Array.isArray(data?.schema?.nodes)) {
-    // Some books store lengths on first node
-    const nodeLengths = data.schema.nodes[0]?.lengths;
-    if (Array.isArray(nodeLengths) && nodeLengths.length) chapters = nodeLengths[0];
-  }
-
-  if (!chapters || typeof chapters !== "number") {
-    throw new Error(`No chapter count for ${englishTitle}`);
-  }
-  return chapters;
-}
-
-// REMOVE remote Sefaria calls; always serve the static fallback.
-async function fetchTanachBooks() {
-  return TANACH_FALLBACK;
-}
-
-// 1) GET /api/parshiot
-app.get("/api/parshiot", async (req, res) => {
-  const parshiot = await loadParshiot();
-  res.json(parshiot);
-});
-
-// apply a general limiter to read-only API routes
+app.get("/api/parshiot", (req, res) => res.json(portions));
 app.use("/api", generalLimiter);
-
-// NEW: GET /api/tanach/books -> list books with chapter counts
-app.get("/api/tanach/books", async (req, res) => {
-  try {
-    const books = await fetchTanachBooks();
-    res.json(books);
-  } catch (err) {
-    console.error("tanach/books failed:", err);
-    res.status(500).json({ error: "tanach-load-failed" });
-  }
-});
+app.get("/api/tanach/books", (req, res) => res.json(TANACH_FALLBACK));
 
 // NEW: GET /api/links-tanach?book_id=&chapter=
 app.get("/api/links-tanach", validateQuery(tanachLinksQuerySchema), async (req, res) => {
@@ -188,72 +122,41 @@ app.get("/api/links-tanach", validateQuery(tanachLinksQuerySchema), async (req, 
   }
 });
 
-// 2) GET /api/current-reading  --> find the next shabbat parasha in the coming 7 days
-app.get("/api/current-reading", validateQuery(currentReadingQuerySchema), async (req, res) => {
-  // CHANGE THIS LINE:
-  const loc = res.locals.validatedQuery?.loc || "diaspora";
+app.get("/api/current-reading", validateQuery(currentReadingQuerySchema), (req, res) => {
+  res.json(currentReading(res.locals.validatedQuery.loc));
+});
 
-  const today = new Date();
-  const start = today.toISOString().slice(0, 10);
-  const endDate = new Date(today);
-  endDate.setDate(endDate.getDate() + 7);
-  const end = endDate.toISOString().slice(0, 10);
+app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, res) => {
+  const reading = currentReading(res.locals.validatedQuery.loc);
+  const links = await dbModule.publicLinks();
+  const songs = links.map(row => {
+    const source = sourceFor(row);
+    return { ...row, source, hebrew: hebrewText(source.ref) };
+  });
+  res.set("Cache-Control", "no-store").json({ portions, reading, songs, books });
+});
 
-  const url =
-    `https://www.hebcal.com/hebcal?cfg=json&s=on&leyning=on&start=${start}&end=${end}` +
-    (loc === "israel" ? "&i=on" : "");
-
+app.get("/api/passage/:id", async (req, res) => {
+  if (!/^[1-9][0-9]{0,8}$/.test(req.params.id) || !["de","en","he"].includes(req.query.lang)) {
+    return res.sendStatus(400);
+  }
+  const [row] = await dbModule.publicLinks(Number(req.params.id));
+  const ref = row && sourceFor(row).ref;
+  if (!ref) return res.sendStatus(404);
   try {
-    const r = await fetch(url);
-    const data = await r.json();
-    const items = data.items || [];
-    const parshaItem = items.find((it) => it.category === "parashat");
+    res.set("Cache-Control", "private, max-age=3600").json(await passage(ref, req.query.lang));
+  } catch {
+    res.status(502).json({ error: "passage-unavailable" });
+  }
+});
 
-    if (!parshaItem) {
-      return res.json({ ok: false, reason: "no-parasha-in-next-7-days" });
-    }
-
-    const parshaNameEn = parshaItem.title.replace("Parashat ", "").trim();
-    const parshiot = await loadParshiot();
-
-    let match = parshiot.find((p) => p.name_en === parshaNameEn);
-
-    if (!match && parshaNameEn.includes("-")) {
-      const firstPart = parshaNameEn.split("-")[0].trim();
-      match = parshiot.find((p) => p.name_en === firstPart);
-    }
-
-    if (!match) {
-      return res.json({
-        ok: true,
-        parasha: {
-          id: parshaNameEn.toLowerCase().replace(/\s+/g, "-"),
-          name_en: parshaNameEn,
-          name_he: parshaItem.hebrew || null,
-        },
-        haftarot: parshaItem.leyning?.haftara
-          ? [{ id: "auto", name: parshaItem.leyning.haftara }]
-          : [],
-        warn: "parasha-not-in-static-list",
-      });
-    }
-
-    const haftarot =
-      match.haftarot?.[loc] || match.haftarot?.diaspora || [];
-
-    res.json({
-      ok: true,
-      parasha: {
-        id: match.id,
-        name_en: match.name_en,
-        name_he: match.name_he,
-        book: match.book,
-      },
-      haftarot,
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ ok: false, error: "hebcal-failed" });
+app.get("/api/cover/:track", async (req, res) => {
+  if (!/^[a-zA-Z0-9]{22}$/.test(req.params.track)) return res.sendStatus(400);
+  try {
+    const url = await spotifyCover(req.params.track);
+    res.set("Cache-Control", "public, max-age=43200").redirect(url);
+  } catch {
+    res.sendStatus(404);
   }
 });
 
@@ -267,12 +170,17 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
 
   // For parasha/haftarah we still validate parasha exists; skip for tanach
   if (target_kind !== "tanach") {
-    const parshiot = await loadParshiot();
-    const parasha = parshiot.find((p) => p.id === parasha_id);
+    const parasha = portions.find((p) => p.id === parasha_id);
     if (!parasha) {
       return res.status(400).json({ error: "unknown-parasha" });
     }
 
+    if (verse_ref) {
+      const { ref } = sourceFor(req.body);
+      if (!ref || (target_kind === "parasha" && !validForPortion(ref, parasha))) {
+        return res.status(400).json({ error: "invalid-reference" });
+      }
+    }
     if (target_kind === "haftarah") {
       const haftarot = parasha.haftarot?.diaspora || [];
       const ok = haftarot.some((h) => h.id === target_id);
@@ -283,7 +191,8 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   }
 
   // values already sanitized by zod transforms
-  const cleanTitle = song.title;
+  const cleanTitle = song.title.trim();
+  if (!cleanTitle) return res.status(400).json({ error: "missing-title" });
   const cleanUrl = song.external_url || null;
 
   // find or create song
@@ -329,7 +238,7 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
 
   // only notify if NOT admin session
   if (!isAdmin) {
-    const baseUrl = getBaseUrl(req);
+    const baseUrl = getBaseUrl();
     const approvalUrl = approvalToken ? `${baseUrl}/api/links/approve/${approvalToken}` : null;
     notifyNewLink({
       link_id: newId,
@@ -421,12 +330,12 @@ async function notifyNewLink(payload) {
         body: JSON.stringify({
           sender: {
             email: process.env.NOTIFY_FROM || "noreply@example.com",
-            name: "Parsha Songs",
+            name: "Parasha Songs",
           },
           to: [{ email: notifyEmail }],
           subject,
           textContent: textLines.join("\n"),
-          htmlContent: `<pre style="font-family:inherit">${textLines.join("\n")}</pre>${payload.approval_url ? `<p><a href="${payload.approval_url}" style="font-size:16px;font-weight:bold;">Approve this song</a></p>` : ""}`,
+          htmlContent: `<pre style="font-family:inherit">${textLines.map(escapeHtml).join("\n")}</pre>${payload.approval_url ? `<p><a href="${payload.approval_url}" style="font-size:16px;font-weight:bold;">Approve this song</a></p>` : ""}`,
         }),
       });
 
@@ -450,7 +359,7 @@ async function notifyNewLink(payload) {
         to: notifyEmail,
         subject,
         text: textLines.join("\n"),
-        html: `<pre style="font-family:inherit">${textLines.join("\n")}</pre>${payload.approval_url ? `<p><a href="${payload.approval_url}" style="font-size:16px;font-weight:bold;">Approve this song</a></p>` : ""}`,
+        html: `<pre style="font-family:inherit">${textLines.map(escapeHtml).join("\n")}</pre>${payload.approval_url ? `<p><a href="${payload.approval_url}" style="font-size:16px;font-weight:bold;">Approve this song</a></p>` : ""}`,
       });
       delivered = true;
     } catch (err) {
@@ -460,7 +369,7 @@ async function notifyNewLink(payload) {
 
   // fallback
   if (!delivered) {
-    console.log("New link added:", payload);
+    console.log("Pending link:", payload.link_id);
   }
 }
 
@@ -586,7 +495,7 @@ app.get("/api/links/approve/:token", async (req, res) => {
       .status(200)
       .type("html")
       .send(
-        `<!doctype html><html><head><meta charset="utf-8"><title>Song approved</title><style>body{font-family:system-ui,\"Segoe UI\",sans-serif;line-height:1.6;padding:2rem;background:#fdf6ec;color:#333;}a{color:#0056b3;text-decoration:none;}a:hover{text-decoration:underline;}</style></head><body><h1>Song approved</h1><p>Thank you! We have approved <strong>${safeTitle}</strong>.</p><p><a href="${safeHref}">Back to Parsha Songs</a></p></body></html>`
+        `<!doctype html><html><head><meta charset="utf-8"><title>Song approved</title><style>body{font-family:system-ui,\"Segoe UI\",sans-serif;line-height:1.6;padding:2rem;background:#f4f8ff;color:#333;}a{color:#0056b3;text-decoration:none;}a:hover{text-decoration:underline;}</style></head><body><h1>Song approved</h1><p>Thank you! We have approved <strong>${safeTitle}</strong>.</p><p><a href="${safeHref}">Back to Parasha Songs</a></p></body></html>`
       );
   } catch (err) {
     console.error("approve-token failed:", err);
@@ -606,7 +515,7 @@ app.get("/api/search/songs", validateQuery(searchSongsQuerySchema), async (req, 
 });
 
 // test notification endpoint
-app.post("/api/test-notify", sensitiveLimiter, async (req, res) => {
+app.post("/api/test-notify", sensitiveLimiter, requireAdmin, async (req, res) => {
   const sample = {
     link_id: "TEST-123",
     parasha_id: "bereshit",
@@ -640,8 +549,9 @@ app.get("/api/stats", adminLimiter, requireAdmin, async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-const HOST = "0.0.0.0";
+const HOST = process.env.HOST || "0.0.0.0";
 
-app.listen(PORT, HOST, () => {
-  console.log(`listening on http://${HOST}:${PORT}`);
+const listener = app.listen(PORT, HOST, (error) => {
+  if (error) throw error;
+  console.log(`listening on http://${HOST}:${listener.address().port}`);
 });

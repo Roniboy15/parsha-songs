@@ -1,6 +1,6 @@
 {
-  "name": "Parsha Songs",
-  "short_name": "ParshaSongs",
+  "name": "Parasha Songs",
+  "short_name": "ParashaSongs",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

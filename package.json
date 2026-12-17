@@ -2,14 +2,18 @@
    "name": "parsha-songs",
    "version": "1.0.0",
    "type": "module",
-   "main": "index.js",
+   "main": "src/server.js",
    "license": "ISC",
    "scripts": {
-      "dev": "nodemon src/server.js"
+      "dev": "nodemon src/server.js",
+      "start": "node src/server.js",
+      "test": "node --test"
    },
    "keywords": [],
    "author": "",
    "dependencies": {
+      "@hebcal/core": "^6.17.1",
+      "@hebcal/leyning": "^10.1.1",
       "better-sqlite3": "^12.4.1",
       "connect-pg-simple": "^10.0.0",
       "cors": "^2.8.5",
