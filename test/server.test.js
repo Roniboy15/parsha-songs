@@ -57,6 +57,58 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
     assert.ok(data.verses.every(v=>!!v.translation === (lang!=="he")));
   }
   assert.equal((await fetch(verseUrl+"fr")).status,400);
+  const payload={
+    song:{title:"Local test",external_url:"https://open.spotify.com/track/3ET5BZ6WcxRZKL2HXUxPds",
+      urls:["https://zingmusic.app/track/123","https://youtu.be/abcdefghijk"]},
+    references:[
+      {target_kind:"parasha",parasha_id:"vayigash",verse_ref:"45:3-4, 48:16"},
+      {target_kind:"parasha",parasha_id:"yitro",verse_ref:"19:6"}
+    ]
+  };
+  const multiple=await (await post("/api/links",payload)).json();
+  const linkId=multiple.link_id;
+  const total=async()=>Number((await (await fetch(base+"/api/total-songs")).json()).total);
+  assert.equal(await total(),1);
+  assert.equal((await library()).songs.length,1);
+  assert.equal((await fetch(base+"/api/platforms/"+linkId)).status,404);
+  const pending=await (await fetch(base+"/api/admin/links/pending",{headers:{cookie}})).json();
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].references.length,3);
+  assert.equal(pending[0].urls.length,3);
+  assert.equal((await post("/api/admin/links/"+linkId+"/approve",{},cookie)).status,200);
+  assert.equal(await total(),2);
+  const published=(await library()).songs.find(s=>s.id===linkId);
+  assert.equal(published.references.length,3);
+  assert.equal(published.urls.length,3);
+  const search=await (await fetch(base+"/api/search/songs?q=local")).json();
+  assert.equal(search.length,1);
+  assert.equal(search[0].references.length,3);
+  for (const r of published.references) {
+    const links=await (await fetch(base+"/api/links?parasha_id="+r.parasha_id)).json();
+    assert.equal(links.filter(s=>s.id===linkId).length,1);
+    const result=await (await fetch(base+"/api/passage/"+linkId+"?lang=en&position="+r.position)).json();
+    assert.ok(result.verses.every(v=>v.text && v.translation));
+  }
+  assert.equal((await post("/api/links",payload)).status,409);
+  const extra=await post("/api/links",{
+    song:{title:"New spelling",external_url:payload.song.external_url+"?si=x"},
+    references:[{target_kind:"parasha",parasha_id:"bereshit",verse_ref:"1:1"}]},cookie);
+  assert.equal(extra.status,200);
+  assert.equal(await total(),2);
+  assert.equal((await library()).songs.find(s=>s.song_id===published.song_id).references.length,4);
+  assert.equal((await fetch(base+"/api/links/"+linkId,{method:"DELETE",headers:{cookie}})).status,200);
+  assert.equal((await library()).songs.find(s=>s.song_id===published.song_id).references.length,1);
+
+  const linkOnly={existing_link_id:row.link_id,song:{title:"Test",urls:["https://zingmusic.app/track/1234"]},references:[]};
+  const pendingUrl=await (await post("/api/links",linkOnly)).json();
+  const original=async()=>(await library()).songs.find(item=>item.song_id===song.song_id);
+  assert.deepEqual((await original()).urls,[]);
+  assert.equal((await post("/api/admin/links/"+pendingUrl.link_id+"/approve",{},cookie)).status,200);
+  assert.deepEqual((await original()).urls,linkOnly.song.urls);
+  assert.equal((await original()).references.length,1);
+  assert.equal(await total(),2);
+  assert.equal((await post("/api/links",linkOnly)).status,409);
+  assert.equal((await post("/api/links",{...linkOnly,existing_link_id:999})).status,400);
   assert.equal((await post("/api/admin/logout",{},cookie)).status,200);
   assert.equal((await fetch(base+"/api/stats",{headers:{cookie}})).status,401);
 });

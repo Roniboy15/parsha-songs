@@ -6,7 +6,7 @@ import { sourceFor } from "../src/readings.js";
 import { loadVersions, nameOf } from "../src/media.js";
 const from = process.argv[2];
 const rows = from.startsWith("https://") ? (await (await fetch(from)).json()).songs : JSON.parse(readFileSync(from));
-const refs = rows.map(s=>sourceFor(s).ref).filter(Boolean);
+const refs = rows.flatMap(song=>song.references || [song]).map(sourceFor).map(s=>s.ref).filter(Boolean);
 const file = new URL("../data/passages.json",import.meta.url);
 const cache = existsSync(file) ? JSON.parse(readFileSync(file)) : {};
 for (const ref of refs) {

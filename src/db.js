@@ -57,6 +57,7 @@ if (usePg) {
 
   // ensure new columns exist on older deployments
   await pgPool.query(`ALTER TABLE links ADD COLUMN IF NOT EXISTS approval_token TEXT;`);
+  await pgPool.query("ALTER TABLE links ADD COLUMN IF NOT EXISTS extras TEXT");
   await pgPool.query(`ALTER TABLE links ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;`);
   await pgPool.query(`ALTER TABLE links ALTER COLUMN status SET DEFAULT 'pending';`);
   await pgPool.query(`
@@ -113,6 +114,9 @@ if (usePg) {
 
   if (!linkColumns.includes("approval_token")) {
     sqliteDb.exec(`ALTER TABLE links ADD COLUMN approval_token TEXT;`);
+  }
+  if (!linkColumns.includes("extras")) {
+    sqliteDb.exec("ALTER TABLE links ADD COLUMN extras TEXT");
   }
   if (!linkColumns.includes("approved_at")) {
     sqliteDb.exec(`ALTER TABLE links ADD COLUMN approved_at TEXT;`);
@@ -203,12 +207,13 @@ async function insertLink({
   status = "pending",
   approval_token = null,
   approved_at = null,
+  extras = null,
 }) {
   if (usePg) {
     const { rows } = await pgPool.query(
       `INSERT INTO links
-        (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at, extras)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING id`,
       [
         parasha_id,
@@ -220,6 +225,7 @@ async function insertLink({
         status,
         approval_token || null,
         approved_at || null,
+        extras,
       ]
     );
     return rows[0].id;
@@ -227,8 +233,8 @@ async function insertLink({
     const info = sqliteDb
       .prepare(
         `INSERT INTO links
-          (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at, extras)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         parasha_id,
@@ -239,71 +245,10 @@ async function insertLink({
         added_by || null,
         status,
         approval_token || null,
-        approved_at || null
+        approved_at || null,
+        extras
       );
     return info.lastInsertRowid;
-  }
-}
-
-// get all links for a parasha (optionally filter by kind)
-async function getLinksByParasha(parasha_id, target_kind = null, options = {}) {
-  const { statuses = ["approved"] } = options;
-  if (usePg) {
-    const params = [parasha_id];
-    let sql = `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title,
-             s.external_url AS song_url
-      FROM links l
-      JOIN songs s ON l.song_id = s.id
-      WHERE l.parasha_id = $1
-    `;
-    if (target_kind) {
-      sql += " AND l.target_kind = $2";
-      params.push(target_kind);
-    }
-    if (Array.isArray(statuses) && statuses.length > 0) {
-      params.push(statuses);
-      sql += ` AND l.status = ANY($${params.length})`;
-    }
-    sql += " ORDER BY l.added_at DESC";
-    const { rows } = await pgPool.query(sql, params);
-    return rows;
-  } else {
-    const params = [parasha_id];
-    let sql = `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title,
-             s.external_url AS song_url
-      FROM links l
-      JOIN songs s ON l.song_id = s.id
-      WHERE l.parasha_id = ?
-    `;
-    if (target_kind) {
-      sql += " AND l.target_kind = ?";
-      params.push(target_kind);
-    }
-    if (Array.isArray(statuses) && statuses.length > 0) {
-      const placeholders = statuses.map(() => "?").join(",");
-      sql += ` AND l.status IN (${placeholders})`;
-      params.push(...statuses);
-    }
-    sql += " ORDER BY l.added_at DESC";
-    return sqliteDb.prepare(sql).all(...params);
   }
 }
 
@@ -491,7 +436,7 @@ async function getPendingLinks() {
   if (usePg) {
     const { rows } = await pgPool.query(
       `
-      SELECT l.id,
+      SELECT l.id, l.extras,
              l.parasha_id,
              l.target_kind,
              l.target_id,
@@ -512,7 +457,7 @@ async function getPendingLinks() {
     return sqliteDb
       .prepare(
         `
-        SELECT l.id,
+        SELECT l.id, l.extras,
                l.parasha_id,
                l.target_kind,
                l.target_id,
@@ -529,60 +474,6 @@ async function getPendingLinks() {
         `
       )
       .all();
-  }
-}
-
-async function searchLinksBySongTitle(query, limit = 25) {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-  const cappedLimit = Math.max(1, Math.min(50, limit));
-  if (usePg) {
-    const like = `%${trimmed.replace(/%/g, "\\%").replace(/_/g, "\\_" )}%`;
-    const { rows } = await pgPool.query(
-      `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title,
-             s.external_url AS song_url
-        FROM links l
-        JOIN songs s ON l.song_id = s.id
-       WHERE l.status = 'approved'
-         AND s.title ILIKE $1 ESCAPE '\\'
-       ORDER BY l.added_at DESC
-       LIMIT $2
-      `,
-      [like, cappedLimit]
-    );
-    return rows;
-  } else {
-    const like = `%${trimmed.toLowerCase().replace(/%/g, "\\%").replace(/_/g, "\\_" )}%`;
-    const stmt = sqliteDb.prepare(
-      `
-      SELECT l.id,
-             l.parasha_id,
-             l.target_kind,
-             l.target_id,
-             l.verse_ref,
-             l.status,
-             l.approved_at,
-             l.added_at,
-             s.title AS song_title,
-             s.external_url AS song_url
-        FROM links l
-        JOIN songs s ON l.song_id = s.id
-       WHERE l.status = 'approved'
-         AND LOWER(s.title) LIKE ? ESCAPE '\\'
-       ORDER BY l.added_at DESC
-       LIMIT ?
-      `
-    );
-    return stmt.all(like, cappedLimit);
   }
 }
 
@@ -685,7 +576,6 @@ export {
   insertSong,
   updateSongExternalUrl,
   insertLink,
-  getLinksByParasha,
   deleteLink,
   deleteSong,
   getLinksByTanach, // ensure this is exported
@@ -693,12 +583,11 @@ export {
   approveLinkById,
   rejectLinkById,
   getPendingLinks,
-  searchLinksBySongTitle,
 };
 
 // Only approved links, never moderation tokens or contributor data.
 export async function publicLinks(id) {
-  const query = `SELECT l.id, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
+  const query = `SELECT l.id, l.song_id, l.extras, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
       s.title AS song_title, s.external_url AS song_url
     FROM links l JOIN songs s ON s.id = l.song_id WHERE l.status = 'approved'`
     + (id ? ' AND l.id = ' + (usePg ? '$1' : '?') : '')

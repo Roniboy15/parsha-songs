@@ -12,21 +12,22 @@ import { validateBody, validateQuery } from "./middlewares/validate.js";
 import { linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
 import { buildSessionMiddleware } from "./auth/session.js";
 import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
-import { portions, currentReading, sourceFor, validForPortion, books } from "./readings.js";
-import { hebrewText, passage, spotifyCover } from "./media.js";
+import { portions, currentReading, sourceFor, books } from "./readings.js";
+import { catalogue, normalizeReferences, songsFor, submission } from "./catalog.js";
+import { resolvePlatforms } from "./platforms.js";
+import { platform, uniqueUrls } from "../public/platforms.js";
+import { passage, spotifyCover } from "./media.js";
 import TANACH_FALLBACK from "./data/tanachFallback.js";
 const {
   findSongByTitleUrl,
   insertSong,
   insertLink,
-  getLinksByParasha,
   deleteLink,
   deleteSong,
   approveLinkByToken,
   approveLinkById,
   rejectLinkById,
   getPendingLinks,
-  searchLinksBySongTitle,
 } = dbModule;
 const db = dbModule.default;
 
@@ -128,12 +129,18 @@ app.get("/api/current-reading", validateQuery(currentReadingQuerySchema), (req, 
 
 app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, res) => {
   const reading = currentReading(res.locals.validatedQuery.loc);
-  const links = await dbModule.publicLinks();
-  const songs = links.map(row => {
-    const source = sourceFor(row);
-    return { ...row, source, hebrew: hebrewText(source.ref) };
+  const songs = catalogue(await dbModule.publicLinks());
+  res.set("Cache-Control", "no-store").json({
+    portions, reading, songs, books, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
   });
-  res.set("Cache-Control", "no-store").json({ portions, reading, songs, books });
+});
+
+app.get("/api/platforms/:id", async (req,res) => {
+  if (!/^[1-9][0-9]{0,8}$/.test(req.params.id)) return res.sendStatus(400);
+  const [row] = await dbModule.publicLinks(Number(req.params.id));
+  if (!row) return res.sendStatus(404);
+  const urls=await resolvePlatforms(submission(row).urls);
+  res.json({urls});
 });
 
 app.get("/api/passage/:id", async (req, res) => {
@@ -141,7 +148,10 @@ app.get("/api/passage/:id", async (req, res) => {
     return res.sendStatus(400);
   }
   const [row] = await dbModule.publicLinks(Number(req.params.id));
-  const ref = row && sourceFor(row).ref;
+  const position = req.query.position ?? "0";
+  if (!/^\d{1,2}$/.test(position)) return res.sendStatus(400);
+  const citation = row && submission(row).references[Number(position)];
+  const ref = citation && sourceFor(citation).ref;
   if (!ref) return res.sendStatus(404);
   try {
     res.set("Cache-Control", "private, max-age=3600").json(await passage(ref, req.query.lang));
@@ -162,74 +172,46 @@ app.get("/api/cover/:track", async (req, res) => {
 
 // 3) POST /api/links
 app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req, res) => {
-  const { parasha_id, target_kind, target_id, song, verse_ref, added_by, book_id, chapter } = req.body;
-
-  if (!parasha_id || !target_kind || !song?.title) {
-    return res.status(400).json({ error: "missing-fields" });
+  const { song, added_by } = req.body;
+  const references=normalizeReferences(req.body);
+  if (references.error) return res.status(400).json(references);
+  const urls=uniqueUrls([song.external_url,...(song.urls||[])]);
+  const primary=urls[0] || null;
+  const cleanTitle=song.title;
+  const approved=catalogue(await dbModule.publicLinks());
+  const targetId=req.body.existing_link_id;
+  const target=targetId && approved.find(s=>s.submissions.some(group=>group.id===targetId));
+  if (targetId && !target) return res.status(400).json({error:"unknown-song"});
+  const keys=new Set(urls.map(url=>platform(url).key));
+  const matches=approved.filter(s=>s.urls.some(url=>{
+    const info=platform(url);
+    return keys.has(info.key) && (info.track || info.service==="Zing" || s.song_title===cleanTitle);
+  }));
+  if (matches.length>1 || (target && matches.length && matches[0]!==target)) {
+    return res.status(409).json({error:"conflicting-songs"});
   }
-
-  // For parasha/haftarah we still validate parasha exists; skip for tanach
-  if (target_kind !== "tanach") {
-    const parasha = portions.find((p) => p.id === parasha_id);
-    if (!parasha) {
-      return res.status(400).json({ error: "unknown-parasha" });
-    }
-
-    if (verse_ref) {
-      const { ref } = sourceFor(req.body);
-      if (!ref || (target_kind === "parasha" && !validForPortion(ref, parasha))) {
-        return res.status(400).json({ error: "invalid-reference" });
-      }
-    }
-    if (target_kind === "haftarah") {
-      const haftarot = parasha.haftarot?.diaspora || [];
-      const ok = haftarot.some((h) => h.id === target_id);
-      if (!ok) {
-        return res.status(400).json({ error: "haftarah-not-under-this-parasha" });
-      }
-    }
-  }
-
-  // values already sanitized by zod transforms
-  const cleanTitle = song.title.trim();
-  if (!cleanTitle) return res.status(400).json({ error: "missing-title" });
-  const cleanUrl = song.external_url || null;
-
-  // find or create song
-  // Deduplicate by (title, external_url) so same title with different links are separate songs
-  let existing = await findSongByTitleUrl(cleanTitle, cleanUrl || null);
-  let songId;
-  if (existing) {
-    songId = existing.id;
-  } else {
-    songId = crypto.randomUUID();
-    // version is not used anymore; store null
-    await insertSong(songId, cleanTitle, null, cleanUrl || null);
-  }
-
-  // Compute target fields
-  let finalTargetKind = target_kind;
-  let finalTargetId = null;
-  let finalParashaId = parasha_id;
-
-  if (target_kind === "tanach") {
-    // Use normalized book_id as parasha_id placeholder to satisfy schema/DB not null
-    finalParashaId = book_id;
-    finalTargetId = `${book_id}:${chapter}`;
-  } else if (target_kind === "haftarah") {
-    finalTargetId = target_id || null;
-  }
+  const known=target || matches[0] || approved.find(s=>!primary && !s.song_url && s.song_title===cleanTitle);
+  const cleanUrl=known ? known.song_url : primary;
+  const fresh=references.filter(entry=>!known?.references.some(r=>
+    r.parasha_id===entry.parasha_id && r.target_kind===entry.target_kind &&
+    r.target_id===entry.target_id && r.verse_ref===entry.verse_ref));
+  const oldKeys=new Set(known ? known.urls.map(url=>platform(url).key) : [platform(primary)?.key]);
+  const extraUrls=urls.filter(url=>!oldKeys.has(platform(url).key));
+  if (!fresh.length && !extraUrls.length) return res.status(409).json({error:"duplicate"});
+  // A platform-only submission retains an approved passage for older clients.
+  const chosen=fresh.length ? fresh : known.submissions[0].references.slice(0,1);
+  const [first,...rest]=chosen;
+  const extras=rest.length || extraUrls.length ? JSON.stringify({references:rest,urls:extraUrls}) : null;
+  const existing=known ? {id:known.song_id} : await findSongByTitleUrl(cleanTitle,cleanUrl);
+  const songId=existing?.id || crypto.randomUUID();
+  if (!existing) await insertSong(songId,cleanTitle,null,cleanUrl);
 
   const isAdmin = !!req.session?.isAdmin;
   const approvalToken = isAdmin ? null : crypto.randomBytes(24).toString("hex");
   const approvedAt = isAdmin ? new Date().toISOString() : null;
 
   const newId = await insertLink({
-    parasha_id: finalParashaId,
-    target_kind: finalTargetKind,
-    target_id: finalTargetId,
-    song_id: songId,
-    verse_ref: verse_ref || null,
+    ...first, extras, song_id: songId,
     added_by: added_by || null,
     status: isAdmin ? "approved" : "pending",
     approval_token: approvalToken,
@@ -242,12 +224,10 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
     const approvalUrl = approvalToken ? `${baseUrl}/api/links/approve/${approvalToken}` : null;
     notifyNewLink({
       link_id: newId,
-      parasha_id: finalParashaId,
-      target_kind: finalTargetKind,
-      target_id: finalTargetId,
-      song_title: cleanTitle,
-      song_url: cleanUrl,
-      verse_ref: verse_ref || null,
+      ...first,
+      song_title: known?.song_title || cleanTitle,
+      song_url: uniqueUrls([cleanUrl,...extraUrls]).join(" · "),
+      verse_ref: chosen.map(r=>[r.parasha_id,r.target_kind,r.verse_ref].filter(Boolean).join(" ")).join(" · "),
       added_by: added_by || null,
       timestamp: new Date().toISOString(),
       approval_url: approvalUrl,
@@ -375,9 +355,8 @@ async function notifyNewLink(payload) {
 
 // 4) GET /api/links
 app.get("/api/links", validateQuery(linksListQuerySchema), async (req, res) => {
-  // CHANGE THESE LINES:
   const { parasha_id, target_kind } = res.locals.validatedQuery;
-  const rows = await getLinksByParasha(parasha_id, target_kind || null);
+  const rows = songsFor(catalogue(await dbModule.publicLinks()),parasha_id,target_kind);
   res.json(rows);
 });
 
@@ -439,7 +418,7 @@ app.get("/api/admin/verify", adminLimiter, (req, res) => {
 app.get("/api/admin/links/pending", adminLimiter, requireAdmin, async (req, res) => {
   try {
     const pending = await getPendingLinks();
-    res.json(pending);
+    res.json(pending.map(row=>({...row,...submission(row)})));
   } catch (err) {
     console.error("pending-links failed:", err);
     res.status(500).json({ error: "pending-links-error" });
@@ -506,7 +485,7 @@ app.get("/api/links/approve/:token", async (req, res) => {
 app.get("/api/search/songs", validateQuery(searchSongsQuerySchema), async (req, res) => {
   const { q } = res.locals.validatedQuery;
   try {
-    const rows = await searchLinksBySongTitle(q, 30);
+    const rows = catalogue(await dbModule.publicLinks()).filter(s=>s.song_title.toLowerCase().includes(q.toLowerCase())).slice(0,30);
     res.json(rows);
   } catch (err) {
     console.error("search-songs failed:", err);

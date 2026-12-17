@@ -1,0 +1,93 @@
+import { portions, parseReference, sourceFor, validForPortion } from "./readings.js";
+import { sectionsOf, splitInput } from "../public/citations.js";
+import { hebrewText } from "./media.js";
+import { uniqueUrls } from "../public/platforms.js";
+
+function clip(ref, portion, first, last) {
+  const [start, end] = [first ? ref.chapter+":"+ref.first : portion.start,
+    last ? ref.lastChapter+":"+ref.last : portion.end];
+  const interval = start===end ? start : start+"-"+end;
+  return parseReference(interval,ref.book).numbers;
+}
+
+export function normalizeReferences(input) {
+  if (input.target_kind === "tanach") {
+    return [{parasha_id:input.book_id, target_kind:"tanach", target_id:input.book_id+":"+input.chapter,
+      verse_ref:input.verse_ref || null}];
+  }
+  const refs = new Map();
+  const rows = input.references || [input];
+  for (const [index, row] of rows.entries()) {
+    const p = portions.find(p=>p.id===row.parasha_id);
+    const haft = row.target_kind==="haftarah";
+    const target = haft ? p?.haftarot.diaspora[0].id : null;
+    if (!p || (row.target_id && target!==row.target_id)) return {error:"invalid-reference",index};
+    const add = (section, verse) => {
+      const entry = {parasha_id:section.id, target_kind:row.target_kind, target_id:target, verse_ref:verse};
+      refs.set(JSON.stringify(entry),entry);
+    };
+    if (!row.verse_ref && rows.length===1) {
+      add(p,null);
+      continue;
+    }
+    const parts = splitInput(row.verse_ref || "");
+    let book = haft ? p.haftBook : p.bookName;
+    for (const part of parts) {
+      const ref = parseReference(part,book);
+      if (!ref) return {error:"invalid-reference",index};
+      book=ref.book;
+      if (haft) {
+        // The chosen haftarah may follow a different local custom.
+        add(p,ref.book+" "+ref.numbers);
+      } else {
+        if (!input.references && parts.length===1 && !validForPortion(ref,p)) return {error:"invalid-reference",index};
+        const sections = sectionsOf(portions,ref.book,ref.chapter+":"+ref.first,ref.lastChapter+":"+ref.last);
+        if (!sections.length) return {error:"invalid-reference",index};
+        sections.forEach((section,i)=>add(section,clip(ref,section,i===0,i===sections.length-1)));
+      }
+      if (refs.size>40) return {error:"too-many-references",index};
+    }
+  }
+  return [...refs.values()];
+}
+
+// A link remains the unit of moderation. Additional verses and URLs stay
+// private until the same link is approved, including via an email token.
+export function submission(row) {
+  const { extras, parasha_id, target_kind, target_id, verse_ref } = row;
+  const extra = extras ? JSON.parse(extras) : {};
+  const references = [{parasha_id,target_kind,target_id,verse_ref}, ...(extra.references || [])];
+  const urls = uniqueUrls([row.song_url,...(extra.urls || [])]);
+  return {references,urls};
+}
+
+export function catalogue(rows) {
+  const songs = new Map();
+  for (const row of rows) {
+    const { references, urls } = submission(row);
+    const {extras, ...basic} = row;
+    if (!songs.has(row.song_id)) {
+      songs.set(row.song_id,{...basic, urls:[], references:[], submissions:[]});
+    }
+    const song = songs.get(row.song_id);
+    song.urls=uniqueUrls([...song.urls,...urls]);
+    song.submissions.push({id:row.id, references, urls});
+    for (const [position, entry] of references.entries()) {
+      const source = sourceFor(entry);
+      if (song.references.some(r=>r.parasha_id===entry.parasha_id && r.target_kind===entry.target_kind &&
+        r.source.book===source.book && r.source.numbers===source.numbers &&
+        (source.ref || r.verse_ref===entry.verse_ref))) continue;
+      song.references.push({...entry,id:row.id,position,source,hebrew:hebrewText(source.ref)});
+    }
+  }
+  return [...songs.values()].map(song=>({
+    ...song, source:song.references[0].source, hebrew:song.references[0].hebrew
+  }));
+}
+
+export function songsFor(songs, id, kind) {
+  return songs.flatMap(song=>{
+    const ref=song.references.find(r=>r.parasha_id===id && (!kind || r.target_kind===kind));
+    return ref ? [{...song,...ref}] : [];
+  });
+}

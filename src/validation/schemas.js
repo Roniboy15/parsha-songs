@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { platform } from "../../public/platforms.js";
 
 const idPattern = /^[a-z0-9-]{2,50}$/;
 
@@ -24,7 +25,26 @@ export const searchSongsQuerySchema = z.object({
   q: z.string().trim().min(2, "query too short").max(100, "query too long"),
 });
 
-export const linkCreateSchema = z
+const musicUrl = z.string().trim().url().max(2048).refine(url=>!!platform(url));
+const songSchema = z.object({
+  title: z.string().trim().min(1).max(200).transform(s=>s.replace(/[<>]/g, "").trim()).pipe(z.string().min(1)),
+  version: z.string().trim().max(60).optional().nullable(),
+  external_url: musicUrl.optional().nullable(),
+  urls: z.array(musicUrl).max(8).optional()
+});
+
+const multiSubmission = z.object({
+  song: songSchema,
+  existing_link_id: z.number().int().positive().optional(),
+  references: z.array(z.object({
+    parasha_id: z.string().trim().regex(idPattern),
+    target_kind: z.enum(["parasha","haftarah"]),
+    verse_ref: z.string().trim().max(240).nullable().optional()
+  })).max(40),
+  added_by: z.string().trim().max(80).optional().nullable()
+}).refine(body=>body.references.length || (body.existing_link_id && body.song.urls?.length));
+
+const singleSubmission = z
   .object({
     parasha_id: z.string().trim().regex(idPattern, "invalid parasha_id"),
     target_kind: z.enum(["parasha", "haftarah", "tanach"]),
@@ -38,23 +58,8 @@ export const linkCreateSchema = z
         z.number().int().min(1).max(300).optional()
       ),
 
-    song: z.object({
-      title: z
-        .string()
-        .trim()
-        .min(1, "title required")
-        .max(200, "title too long")
-        .transform((s) => s.replace(/[<>]/g, "")),
-      version: z.string().trim().max(60).optional().nullable(),
-      external_url: z
-        .string()
-        .trim()
-        .url("invalid url")
-        .refine((u) => /^https?:\/\//i.test(u), "must be http(s)")
-        .max(2048)
-        .optional()
-        .nullable(),
-    }),
+    references: z.never().optional(),
+    song: songSchema,
     verse_ref: z.string().trim().max(60).optional().nullable(),
     added_by: z.string().trim().max(80).optional().nullable(),
   })
@@ -73,3 +78,5 @@ export const linkCreateSchema = z
       }
     }
   });
+
+export const linkCreateSchema = z.union([multiSubmission, singleSubmission]);

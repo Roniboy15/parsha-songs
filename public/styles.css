@@ -284,3 +284,69 @@ form>small:last-child{text-align:center;font-size:13px}
   .hero h1.tight{font-size:clamp(27px,8vw,40px)}
   .hero h1.tight span{font-size:25px;margin-inline-end:10px;padding-inline-end:10px}
 }
+
+/* A single recording can have several passages and streaming links. */
+.listen{background:#eef4ff;color:#1f56cc;border-color:#dce8ff}
+.listen:hover{background:#e1ebff}
+.cover-btn{border-radius:12px}
+.cover-btn:hover{box-shadow:0 0 0 3px #cddfff}
+.rest{margin-inline-start:4px;border-radius:7px;font-size:12px;background:var(--tint);color:var(--blue);padding:2px 6px}
+.citation>.reference{margin-top:18px}
+.citation+.citation{border-top:1px solid var(--line)}
+.citation>.reference+.verse-text .columns{padding-top:12px}
+.passage{position:relative}
+.extend{display:flex;margin-inline-start:auto;font-size:13px;font-weight:550;margin-block:0 16px;gap:4px;min-height:22px}
+.verse-text:has(.loader){display:grid}
+@media(min-width:701px){.citation:has(.credit)+.extend{margin-block-start:-38px}}
+.existing{background:#f3f7ff;padding:15px;border-radius:13px;overflow-wrap:anywhere}
+.existing small{margin-top:5px}
+#submitSong [type=submit]:disabled{opacity:.55;cursor:default}
+.browse h1 .count{vertical-align:middle;font-family:DM,Heebo,sans-serif}
+.now,.platform,.finding,.search-services,.search-services a,.universal,.entry-label,#extraUrls>div{display:flex;align-items:center;gap:12px}
+.now{background:#f3f7ff;padding:12px;border-radius:14px;margin-bottom:12px;overflow-wrap:anywhere}
+.now .art{width:52px;border-radius:10px}
+.now strong{font-size:18px}
+.platform{padding:12px 7px;font-size:15px;line-height:1.35;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.platform:hover{background:#f6f9ff}
+.platform .external{margin-inline-start:auto;color:#596e94}
+.platform small{display:block;color:var(--muted);font-size:12px}
+.platform-icon{background:#eaf1ff;color:var(--blue);width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px}
+.platform-icon.apple{background:#fff0f2;color:#e3345c}
+.platform-icon.zing{color:#862db7;background:#f7ecff;font-size:21px;font-weight:900}
+.finding{font-size:13px;color:var(--muted);justify-content:center;padding-top:16px}
+.finding .loader{height:18px;margin:0}
+.universal{color:var(--blue);background:#eaf1ff;padding:12px 8px;justify-content:center;text-align:center;font-weight:650;font-size:14px;border-radius:11px;margin-top:16px}
+.universal:hover{background:#dfebff}
+.by-title{font-size:14px;letter-spacing:0;margin:22px 0 8px}
+.search-services{flex-wrap:wrap;gap:8px}
+.search-services a{font-size:13px;font-weight:550;gap:5px;padding:8px 10px;border-radius:10px;border:1px solid var(--line)}
+dialog:has(#submitSong){width:min(538px,calc(100% - 24px))}
+#submitSong{gap:15px}
+#submitSong .link{justify-content:start;align-self:flex-start;margin-top:-6px;min-height:30px}
+#submitSong small{font-size:13px}
+.url-group>small,.entry>small{margin-top:5px}
+#submitSong #newUrl{margin:5px 0 -4px}
+#extraUrls>div{gap:6px}
+#entries{display:grid;gap:12px}
+.entry{padding:15px;background:#f7faff;border:1px solid var(--line);border-radius:13px}
+.entry-label{justify-content:space-between}
+.entry .switch{margin:12px 0}
+.entry .hint{color:#335f9f}
+.discard{width:32px;height:32px;color:var(--muted);border-radius:50%;flex:none}
+.discard:hover{color:#ad132f;background:#ffefef}
+.remove-entry{width:100%;background:#f5f8ff;padding:12px;border-radius:10px;text-align:start;justify-content:start;margin-top:10px}
+.remove-entry:hover{color:#ad132f}
+@media(max-width:700px){
+  .listen .down{display:none}
+  .listen .icon:first-child{width:17px;height:17px}
+  .listen{width:40px;min-height:40px}
+  .extend{margin:-4px 0 12px auto;font-size:12px}
+  [dir=rtl] .extend{margin-inline-start:auto;margin-inline-end:0}
+  .entry{padding:12px}
+  #submitSong .link{min-height:34px}
+  #submitSong{gap:10px}
+  #submitSong small{font-size:12px}
+  dialog:has(#submitSong){padding:18px}
+  #submitSong .switch{margin:9px 0}
+  .search-services a{padding:9px 8px}
+}

@@ -1,3 +1,4 @@
+import { platform } from "./platforms.js";
 const paths = {
   calendar:'M6 3v4m12-4v4M3 10h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7.5 14h.1m4.4 0h.1m4.4 0h.1m-9.1 3.5h.1m4.4 0h.1',
   book:'M12 6C9 4 5 4 2 4.5v14c3-.5 7-.5 10 1.5 3-2 7-2 10-1.5v-14C19 4 15 4 12 6Zm0 0v14',
@@ -15,7 +16,7 @@ const paths = {
 export function icon(name, size=18) {
   let shape = '<path d="' + paths[name] + '"/>';
   if (name === "Spotify") shape = '<circle cx="12" cy="12" r="11.6" fill="#1ed760" stroke="none"/><path d="M5 9q8-2.5 14 1M6 13q6-2.2 12 .8M7 16.3q5-1.5 10 .6" stroke="#102b21"/>';
-  if (name === "YouTube") shape = '<rect x="0" y="4" width="24" height="16" rx="5" fill="#f20d28" stroke="none"/><path fill="white" stroke="none" d="M10 8.5v7l6-3.5Z"/>';
+  if (name === "YouTube" || name === "YouTube Music") shape = '<rect x="0" y="4" width="24" height="16" rx="5" fill="#f20d28" stroke="none"/><path fill="white" stroke="none" d="M10 8.5v7l6-3.5Z"/>';
   return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" class="icon '+ name +'">'+shape+'</svg>';
 }
 
@@ -24,29 +25,17 @@ export const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({
 })[c]);
 
 export function media(raw) {
-  let url;
-  try { url = new URL(raw); } catch { return {}; }
-  if (!["https:", "http:"].includes(url.protocol)) return {};
-  const href = escape(url.href);
-  const host = url.hostname.replace(/^(www|m|music)\./, "");
-  if (host === "open.spotify.com" || host === "spotify.link") {
-    const id = url.pathname.match(/\/track\/([a-zA-Z0-9]{22})(?:\/|$)/)?.[1];
-    return { href, service:"Spotify", image: id && "/api/cover/" + id };
-  }
-  if (host === "youtube.com" || host === "youtu.be") {
-    const id = host === "youtu.be" ? url.pathname.slice(1) : url.searchParams.get("v") || url.pathname.split("/")[2];
-    return { href, service:"YouTube", image: /^[a-zA-Z0-9_-]{11}$/.test(id) && "https://i.ytimg.com/vi/"+id+"/hqdefault.jpg" };
-  }
-  return { href };
+  const p = platform(raw);
+  return p ? { ...p, href:escape(p.url) } : {};
 }
 
-export async function api(url, data, method) {
+export async function api(url, data, method, timeout=16000) {
   const response = await fetch(url, {
     method: method || (data ? "POST" : "GET"),
     ...(data ? {headers:{"Content-Type":"application/json"},body:JSON.stringify(data)} : {}),
-    signal: AbortSignal.timeout(16000)
+    signal: AbortSignal.timeout(timeout)
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(body.error || "error"), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(body.error || "error"), { status: response.status, index:body.index });
   return body;
 }

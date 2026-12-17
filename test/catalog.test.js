@@ -1,0 +1,76 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import { normalizeReferences, catalogue, songsFor } from "../src/catalog.js";
+import { uniqueUrls, universalLink, platform } from "../public/platforms.js";
+import { matchedTracks, resolvePlatforms } from "../src/platforms.js";
+
+const row=(verse_ref,parasha_id="vayigash")=>({parasha_id,target_kind:"parasha",verse_ref});
+const spotify="https://open.spotify.com/track/3ET5BZ6WcxRZKL2HXUxPds";
+
+test("disjoint verses, book changes and repeated verse references",()=>{
+  const result=normalizeReferences({references:[row("45:3, 5–6, 48:16, 16"), row("19:6","yitro"),row("45:3")]});
+  assert.deepEqual(result.map(r=>[r.parasha_id,r.verse_ref]),[
+    ["vayigash","45:3"],["vayigash","45:5-6"],["vayechi","48:16"],["yitro","19:6"]
+  ]);
+  assert.equal(normalizeReferences({references:[row("45,3; 48,16")]}).length,2);
+  assert.equal(normalizeReferences({references:[row("45:3, 45:99")]}).error,"invalid-reference");
+  assert.equal(normalizeReferences({references:[row("45:3"),row("")]}).index,1);
+  assert.equal(normalizeReferences({references:[row("45:3"),row("1:1","unknown")]}).index,1);
+  assert.equal(normalizeReferences({references:[row("45:3,")]}).error,"invalid-reference");
+});
+
+test("a range crossing the boundary belongs to both portions",()=>{
+  const result=normalizeReferences({references:[row("47:26-29")]});
+  assert.deepEqual(result.map(r=>[r.parasha_id,r.verse_ref]),[["vayigash","47:26-27"],["vayechi","47:28-29"]]);
+  assert.deepEqual(normalizeReferences({references:[row("45:3"),{...row("37:15"),target_kind:"haftarah"}]})[1],
+    {parasha_id:"vayigash",target_kind:"haftarah",target_id:"vayigash-haftarah",verse_ref:"Ezekiel 37:15"});
+});
+
+test("multiple old links, new references and double portions count once per recording",()=>{
+  const old={id:4,song_id:"a",song_title:"Sample",song_url:spotify,...row("45:3")};
+  const songs=catalogue([old,{...old,id:5,extras:JSON.stringify({references:[row("48:16","vayechi")]})},
+    {...old,id:6,song_id:"b",song_url:"https://youtu.be/abcdefghijk"}]);
+  assert.equal(songs.length,2);
+  assert.equal(songs[0].references.length,2);
+  assert.equal(songsFor(songs,"vayechi").length,1);
+  assert.equal(songsFor(songs,"vayigash").length,2);
+  assert.equal(songsFor(songs,"vayechi")[0].verse_ref,"48:16");
+});
+
+test("known platform URL identities and MusicLink track allowlist",()=>{
+  assert.equal(uniqueUrls([spotify,spotify+"?si=123","https://zingmusic.app/track/125"]).length,2);
+  assert.equal(uniqueUrls(["https://youtu.be/abcdefghijk","https://youtube.com/watch?v=abcdefghijk&t=5"]).length,1);
+  assert.equal(platform("https://music.apple.com/us/album/abc/111?i=222").track,"https://music.apple.com/song/222");
+  assert.equal(platform("https://zingmusic.app/track/123").service,"Zing");
+  assert.equal(platform("https://zingmusic.app.fake.example/track/123").service,null);
+  assert.equal(universalLink(["https://example.com"]),null);
+  assert.equal(new URL(universalLink([spotify+"?si=123"])).searchParams.get("q"),spotify);
+  assert.deepEqual(matchedTracks({success:true,data:[{type:"track",platforms:{
+    spotify,youtube:"https://example.com/watch?v=abcdefghijk",apple_music:"https://music.apple.com/song/222",
+    youtube_music:"javascript:alert(1)"
+  }}]}),[spotify,"https://music.apple.com/song/222"]);
+  assert.deepEqual(matchedTracks({success:true,data:[{type:"album",platforms:{spotify}}]}),[]);
+});
+
+test("automatic platform matching uses a server key and caches results",async t=>{
+  const old=process.env.MUSICLINK_API_KEY;
+  t.after(()=>{
+    if (old===undefined) delete process.env.MUSICLINK_API_KEY;
+    else process.env.MUSICLINK_API_KEY=old;
+  });
+  const apple="https://music.apple.com/song/123";
+  const mock=t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    assert.equal(url.origin,"https://api.musiclink.one");
+    assert.equal(url.searchParams.get("q"),spotify);
+    assert.equal(opts.headers.Authorization,"Bearer example");
+    return Response.json({success:true,data:[{type:"track",platforms:{spotify,apple_music:apple}}]});
+  });
+  delete process.env.MUSICLINK_API_KEY;
+  assert.deepEqual(await resolvePlatforms([spotify]),[]);
+  process.env.MUSICLINK_API_KEY="example";
+  assert.deepEqual(await resolvePlatforms(["https://zingmusic.app/track/123"]),[]);
+  assert.equal(mock.mock.callCount(),0);
+  assert.deepEqual(await resolvePlatforms([spotify+"?si=abc"]),[spotify,apple]);
+  assert.deepEqual(await resolvePlatforms([spotify]),[spotify,apple]);
+  assert.equal(mock.mock.callCount(),1);
+});
