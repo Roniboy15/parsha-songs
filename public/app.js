@@ -50,6 +50,7 @@ function shell() {
     </div>`;
   $("#footer").innerHTML = `<span dir="ltr">© ${new Date().getFullYear()} Parasha Songs</span>
     <div class="sources"><a href="https://www.hebcal.com/" target="_blank" rel="noopener">Hebcal</a> · <a href="https://www.sefaria.org/" target="_blank" rel="noopener">Sefaria</a></div>
+    <button class="report-link" data-action="report" aria-haspopup="dialog">${icon("flag",16)}${t("report")}</button>
     <label class="cycle">${icon("location",16)}${t(loc)}${icon("down",14)}
       <select id="cycle" aria-label="${t("calendar")}">${["diaspora","israel"].map(c=>`<option value="${c}" ${c===loc?"selected":""}>${t(c)}</option>`).join("")}</select>
     </label>`;
@@ -269,12 +270,73 @@ async function choosePlatform(row) {
   } catch { if (slot.isConnected) draw(); }
 }
 
+function reportProblem() {
+  const categories=[["verse","reportVerse"],["link","reportLink"],["song","reportSong"],["site","reportSite"],["other","reportOther"]];
+  const songs=[...library.songs].sort((a,b)=>a.song_title.localeCompare(b.song_title,lang));
+  modal(t("report"),`<form id="reportForm">
+    <label>${t("reportCategory")}
+      <select name="category">${categories.map(([id,key])=>`<option value="${id}">${t(key)}</option>`).join("")}</select>
+    </label>
+    <label>${t("reportWhich")} <small>(${t("optional")})</small>
+      <select name="songId"><option value="">${t("reportNone")}</option>
+        ${songs.map(s=>`<option dir="auto" value="${s.id}" ${String(s.id)===params().get("song")?"selected":""}>${esc([s.song_title,s.singer].filter(Boolean).join(" · "))}</option>`).join("")}
+      </select>
+    </label>
+    <label class="report-trap" aria-hidden="true">Website<input name="website" autocomplete="off" tabindex="-1"></label>
+    <label>${t("reportText")}
+      <textarea name="message" rows="5" dir="auto" minlength="10" maxlength="1200" required aria-describedby="reportHint"></textarea>
+      <small id="reportHint">${t("reportHint")}</small>
+    </label>
+    <div class="message" role="alert"></div>
+    <button class="primary" type="submit" disabled>${t("reportSend")}</button>
+  </form>`);
+  const form=$("#reportForm"), fields=form.elements, button=form.querySelector("[type=submit]");
+  const status=form.querySelector(".message");
+  let token;
+  async function prepare() {
+    button.disabled=true;
+    try {
+      const info=await api("/api/reports/token");
+      token=info.token;
+      setTimeout(()=>{button.disabled=false;},info.wait);
+    } catch {
+      status.textContent=t("reportUnavailable");
+    }
+  }
+  prepare();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if (button.disabled || !token) return;
+    button.disabled=true;
+    status.textContent="";
+    const {category,songId,message,website}=fields;
+    try {
+      await api("/api/reports",{category:category.value,songId:Number(songId.value)||null,
+        message:message.value.trim(),website:website.value,token},"POST",35000);
+      if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t("reportSent")}</p>
+        <button class="primary" data-action="close">${t("close")}</button>`);
+    } catch (error) {
+      const key={400:"reportInvalid",409:"reportDuplicate",429:"reportLimit",403:"retry"}[error.status];
+      status.textContent=t(key || "reportUnavailable");
+      if (error.status===403) prepare();
+      else button.disabled=error.status===429;
+    }
+  };
+}
+
+function bookOptions(selectedId) {
+  const books=new Map(library.portions.map(p=>[p.book,p]));
+  const value=lookup(selectedId)?.book;
+  return `<option value="">${t("chooseBook")}</option>`+[...books.values()].map(p=>
+    `<option value="${p.book}" ${p.book===value?"selected":""}>${esc(book(p.bookName))}</option>`).join("");
+}
+
 function portionOptions(selectedId, editing) {
   const groups=new Map();
   for (const p of library.portions) {
     const title=lang==="he"? p.book_he : p.book_en.split(" / ")[0]+" · "+p.book_he;
     if (!groups.has(title)) groups.set(title,[]);
-    groups.get(title).push([p.id,name(p)+(lang==="he"?"":" · "+p.name_he)]);
+    groups.get(title).push([p.id,name(p)]);
   }
   if (editing) groups.set(t("otherBooks"),library.tanach.map(b=>["book-"+b.id,book(b.title_en)]));
   const option=([id,label])=>`<option value="${esc(id)}" ${selectedId===id?"selected":""}>${esc(label)}</option>`;
@@ -313,25 +375,51 @@ function addSong(existing, editing=false, pending=false) {
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
   const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
   let busy=false;
-  const update=()=>{
+  const hasReference=g=>g.querySelector(".portion-pick").value || g.querySelector(".ref").value.trim();
+  const update=(changed)=>{
     $("#newUrl").hidden=$("#extraUrls").children.length>=(editing?64:8);
     $("#newRef").hidden=entries.children.length>=(editing?120:40);
-    submit.disabled=busy || (!!extending && ![...entries.children].some(g=>g.querySelector("select").value) && !$("#extraUrls").children.length);
     for (const group of entries.children) {
-      const value=group.querySelector("select").value;
-      const p=lookup(value);
+      const portion=group.querySelector(".portion-pick");
+      const bookInput=group.querySelector(".book-pick");
       const input=group.querySelector(".ref");
+      const hint=group.querySelector(".hint");
+      const kind=group.querySelector("input:checked");
+      const value=input.value.trim();
       input.setCustomValidity("");
-      group.querySelector(".ref-details").hidden=!value;
+      bookInput.setCustomValidity("");
+      if (changed===portion) {
+        group.manual=portion.value;
+        bookInput.value=lookup(portion.value)?.book || "";
+      }
+      if (changed===bookInput) {
+        group.manual="";
+        portion.value="";
+        group.querySelector('[value="parasha"]').checked=true;
+      }
+      const other=portion.value.startsWith("book-");
+      const haft=!other && portion.value && kind.value==="haftarah" && changed!==bookInput;
+      const selectedBook=library.portions.find(p=>p.book===bookInput.value);
+      const torah=!other && !haft;
+      const predicted=torah && selectedBook && value ?
+        previewPortions(library.portions,selectedBook,value,library.torahCounts) : [];
+      if (torah) {
+        portion.value=value ? predicted[0]?.id || "" : group.manual;
+      }
+      const p=lookup(portion.value);
+      const range=haft ? p.haftarot.diaspora[0].name : p?.start || "1:1";
+      group.querySelector(".book-field").hidden=!torah;
       group.querySelector(".switch").hidden=!p;
-      if (!value) continue;
-      const haft=p && group.querySelector("input:checked").value==="haftarah";
-      const r=haft ? p.haftarot.diaspora[0].name : p?.start || "1:1";
-      input.placeholder=t("range",r.match(/\d+:\d+/)?.[0] || "1:1");
-      const predicted=haft || !p ? [] : previewPortions(library.portions,p,input.value);
-      group.querySelector(".hint").innerHTML=!p ? "" : haft ? esc(r.replace(p.haftBook,book(p.haftBook))) :
-        predicted.length ? esc(t("appears",predicted.map(name).join(" · "))) : reference(readingRange([p]));
+      group.querySelector(".selectors").classList.toggle("single",!torah);
+      portion.options[0].textContent=selectedBook ? t("automatic") : t("unassigned");
+      input.placeholder=t("range",range.match(/\d+:\d+/)?.[0] || "1:1");
+      hint.classList.toggle("matched",!!predicted.length);
+      hint.innerHTML=other ? "" : haft ? esc(range.replace(p.haftBook,book(p.haftBook))) :
+        predicted.length ? icon("check",15)+esc(t("appears",predicted.map(name).join(" · "))) :
+        !selectedBook && value ? esc(t("chooseBook")) :
+        p ? reference(readingRange([p])) : esc(t("autoHint"));
     }
+    submit.disabled=busy || (!!extending && ![...entries.children].some(hasReference) && !$("#extraUrls").children.length);
   };
   const removeBtn=`<button type="button" class="discard" aria-label="${t("remove")}">${icon("close",18)}</button>`;
   let index=0;
@@ -340,19 +428,23 @@ function addSong(existing, editing=false, pending=false) {
     const group=document.createElement("div");
     group.className="entry";
     group.origin=origin;
+    group.manual=id;
     const removable=idx || extending || editing;
-    group.innerHTML=`<div class="entry-label"><label for="part${idx}">${t("portion")} ${optional}</label>${removable?removeBtn:""}</div>
-      <select name="portion${idx||""}" id="part${idx}">${portionOptions(id,editing)}</select>
+    group.innerHTML=`<div class="selectors">
+      <label class="book-field">${t("book")}<select class="book-pick" name="book${idx||""}">${bookOptions(id)}</select></label>
+      <label>${t("portion")}<select class="portion-pick" name="portion${idx||""}" id="part${idx}">${portionOptions(id,editing)}</select></label>
+      ${removable?removeBtn:""}</div>
       <div class="ref-details"><div class="switch">
         ${["parasha","haftarah"].map(k=>`<label><input type="radio" name="kind${idx||""}" value="${k}" ${(kind==="haftarah"?"haftarah":"parasha")===k?"checked":""}>${t(k==="parasha"?"portion":"haft")}</label>`).join("")}
       </div>
       <label>${t("ref")} ${optional}
         <input class="ref" name="ref${idx||""}" maxlength="${editing?500:240}" dir="ltr" aria-describedby="hint${idx}" value="${esc(value)}"></label>
-      <small class="hint" id="hint${idx}"></small>
+      <small class="hint" id="hint${idx}" aria-live="polite"></small>
       ${!idx?`<small>${t("citeHelp")}</small>`:""}</div>`;
     entries.append(group);
     if (removable) group.querySelector(".discard").onclick=()=>{group.remove();update();};
-    if (focus) group.querySelector("select").focus();
+    if (focus) group.querySelector(".ref").focus();
+    return group;
   }
   function addUrl(value="") {
     const line=document.createElement("div");
@@ -373,12 +465,16 @@ function addSong(existing, editing=false, pending=false) {
   update();
   $("#newRef").onclick=()=>{
     const prev=entries.lastElementChild;
-    const id=prev?.querySelector("select").value || initial?.parasha_id || selected[0].id;
-    addEntry(id,prev?.querySelector("input:checked").value || initial?.target_kind,"",null,true);
+    const kind=prev?.querySelector("input:checked").value || initial?.target_kind || "parasha";
+    const currentId=prev?.querySelector(".portion-pick").value || initial?.parasha_id || "";
+    const inherit=kind==="haftarah" || currentId.startsWith("book-");
+    const group=addEntry(inherit?currentId:"",kind,"",null,true);
+    if (!inherit) group.querySelector(".book-pick").value=prev?.querySelector(".book-pick").value ??
+      lookup(currentId)?.book ?? (["detail","home"].includes(page) ? selected[0].book : "");
     update();
   };
   $("#newUrl").onclick=()=>{addUrl();update();};
-  form.oninput=()=>{message.textContent="";update();};
+  form.oninput=e=>{message.textContent="";update(e.target);};
   form.onsubmit=async e=>{
     e.preventDefault();
     if (busy) return;
@@ -386,13 +482,22 @@ function addSong(existing, editing=false, pending=false) {
       singer:fields.singer?.value.trim() || null, composer:fields.composer?.value.trim() || null,
       external_url:fields.url?.value.trim() || null,
       urls:[...form.querySelectorAll("#extraUrls input")].map(el=>el.value.trim()).filter(Boolean)};
-    const active=[...entries.children].filter(group=>group.querySelector("select").value);
+    const active=[...entries.children].filter(hasReference);
+    for (const group of active) {
+      const bookInput=group.querySelector(".book-pick");
+      if (!group.querySelector(".portion-pick").value && !bookInput.value) {
+        bookInput.setCustomValidity(t("chooseBook"));
+        bookInput.reportValidity();
+        return;
+      }
+    }
     const references=active.map(group=>{
-      const key=group.querySelector("select").value, origin=group.origin;
+      const key=group.querySelector(".portion-pick").value, origin=group.origin;
       const verse_ref=group.querySelector(".ref").value.trim() || null;
       const legacy=origin?.original.target_kind==="tehilim" && origin.selected===key && verse_ref===origin.original.verse_ref;
       return {id:origin?.id,position:origin?.position,verse_ref,
-        parasha_id:legacy?origin.original.parasha_id:key.replace(/^book-/,""),
+        book_id:group.querySelector(".book-field").hidden ? undefined : group.querySelector(".book-pick").value,
+        parasha_id:legacy?origin.original.parasha_id:key.replace(/^book-/,"") || undefined,
         target_kind:legacy?"tehilim":key.startsWith("book-")?"tanach":group.querySelector("input:checked").value};
     });
     busy=true;
@@ -526,6 +631,7 @@ document.addEventListener("click",async e=>{
       case "add": addSong(); break;
       case "close": dialog.close(); break;
       case "share": await share(); break;
+      case "report": reportProblem(); break;
       case "toggle": setOpen(article,article.querySelector(".passage").hidden); break;
       case "listen": await choosePlatform(findSong(article)); break;
       case "extend": addSong(findSong(article)); break;

@@ -61,8 +61,8 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
     song:{title:"Local test",external_url:"https://open.spotify.com/track/3ET5BZ6WcxRZKL2HXUxPds",
       urls:["https://zingmusic.app/track/123","https://youtu.be/abcdefghijk"]},
     references:[
-      {target_kind:"parasha",parasha_id:"vayigash",verse_ref:"45:3-4, 48:16"},
-      {target_kind:"parasha",parasha_id:"yitro",verse_ref:"19:6"}
+      {target_kind:"parasha",book_id:"bereshit",verse_ref:"45:3-4, 48:16"},
+      {target_kind:"parasha",book_id:"shemot",verse_ref:"19:6"}
     ]
   };
   const multiple=await (await post("/api/links",payload)).json();

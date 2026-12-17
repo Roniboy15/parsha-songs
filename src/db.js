@@ -144,6 +144,50 @@ for (const [table, columns] of Object.entries({
   }
 }
 
+// Only hashes and a timestamp are kept for duplicate detection and rate limits.
+const reportSchema=`CREATE TABLE IF NOT EXISTS report_limits (
+  ticket TEXT PRIMARY KEY, sender_hash TEXT NOT NULL, fingerprint TEXT UNIQUE NOT NULL, created_ms BIGINT NOT NULL
+)`;
+if (usePg) await pgPool.query(reportSchema);
+else sqliteDb.exec(reportSchema);
+
+export async function reserveReport(ticket,sender,hash,now=Date.now()) {
+  const cutoff=now-86400000;
+  const values=[ticket,sender,hash,now];
+  const decide=rows=>{
+    if (rows.some(row=>row.ticket===ticket || row.fingerprint===hash)) return "duplicate";
+    if (rows.length>=10 || rows.filter(row=>row.sender_hash===sender).length>=2) return "limited";
+    return "send";
+  };
+  const read="SELECT ticket,sender_hash,fingerprint FROM report_limits";
+  const insert="INSERT INTO report_limits(ticket,sender_hash,fingerprint,created_ms) VALUES ";
+  if (!usePg) return sqliteDb.transaction(()=>{
+    sqliteDb.prepare("DELETE FROM report_limits WHERE created_ms<=?").run(cutoff);
+    const decision=decide(sqliteDb.prepare(read).all());
+    if (decision==="send") sqliteDb.prepare(insert+"(?,?,?,?)").run(...values);
+    return decision;
+  }).immediate();
+  const client=await pgPool.connect();
+  try {
+    await client.query("BEGIN");
+    // Serialize quota checks across Render instances without locking song data.
+    await client.query("LOCK TABLE report_limits IN SHARE ROW EXCLUSIVE MODE");
+    await client.query("DELETE FROM report_limits WHERE created_ms<=$1",[cutoff]);
+    const decision=decide((await client.query(read)).rows);
+    if (decision==="send") await client.query(insert+"($1,$2,$3,$4)",values);
+    await client.query("COMMIT");
+    return decision;
+  } catch (e) {
+    await client.query("ROLLBACK");
+    throw e;
+  } finally { client.release(); }
+}
+
+export async function releaseReport(ticket) {
+  if (usePg) await pgPool.query("DELETE FROM report_limits WHERE ticket=$1",[ticket]);
+  else sqliteDb.prepare("DELETE FROM report_limits WHERE ticket=?").run(ticket);
+}
+
 // ---------- helper functions (same names for both backends) ----------
 
 // find song by (title, version)

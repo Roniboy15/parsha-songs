@@ -24,21 +24,26 @@ export function normalizeReferences(input) {
   for (const [index, row] of rows.entries()) {
     const p = portions.find(p=>p.id===row.parasha_id);
     const haft = row.target_kind==="haftarah";
+    const byBook = row.book_id && portions.find(p=>p.book===row.book_id);
     const target = haft ? p?.haftarot.diaspora[0].id : null;
-    if (!p || (row.target_id && target!==row.target_id)) return {error:"invalid-reference",index};
+    if ((row.parasha_id && !p) || (row.book_id && (!byBook || haft)) ||
+        (!p && (!byBook || !row.verse_ref)) || (row.target_id && target!==row.target_id)) {
+      return {error:"invalid-reference",index};
+    }
     const add = (section, verse) => {
       const entry = {parasha_id:section.id, target_kind:row.target_kind, target_id:target, verse_ref:verse};
       refs.set(JSON.stringify(entry),entry);
     };
     if (!row.verse_ref && (rows.length===1 || input.optionalVerses)) {
+      if (byBook && p.book!==byBook.book) return {error:"invalid-reference",index};
       add(p,null);
       continue;
     }
     const parts = splitInput(row.verse_ref || "");
-    let book = haft ? p.haftBook : p.bookName;
+    let book = haft ? p.haftBook : (byBook || p).bookName;
     for (const part of parts) {
       const ref = parseReference(part,book);
-      if (!ref) return {error:"invalid-reference",index};
+      if (!ref || (byBook && ref.book!==byBook.bookName)) return {error:"invalid-reference",index};
       book=ref.book;
       if (haft) {
         // The chosen haftarah may follow a different local custom.

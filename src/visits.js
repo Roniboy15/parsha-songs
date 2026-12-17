@@ -23,11 +23,15 @@ export function deviceOf(ua="") {
   return "unknown";
 }
 
-export function visitData(req) {
-  // Render's proxy supplies the connecting address. Used only for approximate statistics.
+export function clientAddress(req) {
+  // Use the same Render edge address for statistics and form limits.
   const cf=process.env.RENDER && req.get("cf-connecting-ip");
-  let ip=cf && isIP(cf) ? cf : req.ip || "";
-  ip=ip.replace(/^::ffff:(?=\d+\.)/i,"");
+  const ip=cf && isIP(cf) ? cf : req.ip || "";
+  return ip.replace(/^::ffff:(?=\d+\.)/i,"");
+}
+
+export function visitData(req) {
+  const ip=clientAddress(req);
   const edge=process.env.RENDER && req.get("cf-ipcountry");
   const country=/^[A-Z]{2}$/.test(edge || "") && edge!=="XX" ? edge : countryOf(ip);
   const entry=["portions","search"].includes(req.query.view) ? req.query.view : req.query.p ? "portion" : "home";

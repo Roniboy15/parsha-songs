@@ -41,7 +41,8 @@ const multiSubmission = z.object({
   parasha_id: z.never().optional(),
   existing_link_id: z.number().int().positive().optional(),
   references: z.array(z.object({
-    parasha_id: z.string().trim().regex(idPattern),
+    parasha_id: z.string().trim().regex(idPattern).optional(),
+    book_id: z.string().trim().regex(idPattern).optional(),
     target_kind: z.enum(["parasha","haftarah"]),
     verse_ref: z.string().trim().max(240).nullable().optional()
   })).max(40).default([]),
@@ -55,7 +56,8 @@ export const songEditSchema=z.object({
   references:z.array(z.object({
     id:z.number().int().positive().optional(),
     position:z.number().int().nonnegative().optional(),
-    parasha_id:z.string().trim().regex(idPattern),
+    parasha_id:z.string().trim().regex(idPattern).optional(),
+    book_id:z.string().trim().regex(idPattern).optional(),
     target_kind:z.enum(["parasha","haftarah","tanach","tehilim"]),
     verse_ref:z.string().trim().max(500).nullable()
   })).max(120)

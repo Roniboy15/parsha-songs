@@ -14,6 +14,7 @@ The existing Render web service runs the Node app and connects to Render Postgre
 
 * Set `NODE_ENV` to `production`. Use a persistent, random `SESSION_SECRET` and an independent `ADMIN_TOKEN`. Without a configured session secret the server generates one per process and sessions expire on restart.
 * Sign in at `/admin` to review suggestions or edit title, singer, composer, links, portions, haftarot and passages. Saving a pending suggestion keeps it pending. Change shared song details on the published song. A stale edit returns HTTP 409 so a second tab cannot silently overwrite a newer version. Existing legacy Tanach citations remain editable in the admin interface.
+* Visitors can enter a Torah `book_id` (bereshit, shemot, vayikra, bamidbar or devarim) and `verse_ref` without a `parasha_id`. The browser and server share numeric validation and range matching. Each new reference inherits the preceding book. The field selects the first matching parasha, the hint lists all matches, and the server stores each match. Haftarah references still use the chosen parasha.
 * Only the title is mandatory. A song submitted without a portion is searchable after approval and can be assigned later. A visible portion defaults to the current selection on reading pages. Clearing that selection removes the association. Searching includes both singer and composer.
 * The server adds nullable `singer` and `composer` fields to `songs` and `country`, `device` and `entry` fields to `visits`. Existing data stays in place.
 * The private `/api/stats?days=30` report accepts 7, 30 or 90 calendar days in Zurich time. It counts public HTML loads, including automated requests. Single-page navigation does not generate another visit. Render can use `/healthz` for health checks. Country estimates use a proxy country code when available and an offline [IP Location DB](https://github.com/sapics/ip-location-db) lookup with [NRO data](https://www.nro.net/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Keep the country package updated periodically.
@@ -21,6 +22,12 @@ The existing Render web service runs the Node app and connects to Render Postgre
 * Optional notifications use `NOTIFY_EMAIL` with Brevo (`BREVO_API_KEY` and `NOTIFY_FROM`) or SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASS`). Alternatively configure `NOTIFY_WEBHOOK`.
 * Add `parasha-songs.com` to the existing Render service. At Namecheap, set the `@` A record to `216.24.57.1` and the `www` CNAME to `parsha-songs.onrender.com`. Replace the default parking and forwarding entries for those hostnames and preserve unrelated records. Follow [Render's Namecheap instructions](https://render.com/docs/configure-namecheap-dns) and verify both names in Render.
 * Once HTTPS is working, set `PUBLIC_BASE_URL` to `https://parasha-songs.com`. If configured, `APPROVAL_BASE_URL` takes precedence for email approval links.
+
+## Problem reports
+
+The footer opens a translated report form. It sends plain text to the site owner via the existing Brevo API or SMTP mailer. A submitted song id is checked against published songs. Do not publish the recipient in browser code. Set `REPORT_EMAIL` on Render to the owner's address, or reuse the matching `NOTIFY_EMAIL`. The SHA-256 address check in `src/reports.js` limits delivery to the intended mailbox. Changing the recipient also requires updating the check. Brevo uses `BREVO_API_KEY` and a verified `NOTIFY_FROM`. SMTP uses the notification configuration above. The form displays an error when the address or sender is missing, or when the provider rejects delivery.
+
+A time-limited signed form token, a honeypot, submission throttling and duplicate checks protect the mailbox. Use a persistent `SESSION_SECRET` across instances. A rolling 24-hour limit allows two reports per IP or IPv6 prefix and ten in total. `report_limits` contains timestamps and hashes only. Old records are pruned on the next valid submission. If delivery fails the reservation is released. No report text is stored in the website database.
 
 ## Data and services
 

@@ -74,3 +74,26 @@ test("automatic platform matching uses a server key and caches results",async t=
   assert.deepEqual(await resolvePlatforms([spotify]),[spotify,apple]);
   assert.equal(mock.mock.callCount(),1);
 });
+
+test("selecting only a book assigns every passage, even across a boundary",async()=>{
+  const {previewPortions}=await import("../public/citations.js");
+  const {portions,torahCounts}=await import("../src/readings.js");
+  const book=(book_id,verse_ref)=>({book_id,verse_ref,target_kind:"parasha"});
+  const result=normalizeReferences({references:[book("bereshit","45:3, 48:16"),book("shemot","19:6")]});
+  assert.deepEqual(result.map(r=>r.parasha_id),["vayigash","vayechi","yitro"]);
+  for (const p of portions) {
+    for (const verse of [p.start,p.end]) {
+      assert.equal(previewPortions(portions,p,verse,torahCounts)[0].id,p.id);
+      assert.equal(normalizeReferences({references:[book(p.book,verse)]})[0].parasha_id,p.id);
+    }
+  }
+  for (const value of ["47:26–29","47,26-29","45:3, 5, 48:16"]) {
+    assert.deepEqual(previewPortions(portions,portions[0],value,torahCounts).map(p=>p.id),["vayigash","vayechi"]);
+  }
+  for (const value of ["45:99","0:1","47:31-28","48:16,","Exodus 19:6"]) {
+    assert.equal(previewPortions(portions,portions[0],value,torahCounts).length,0);
+    assert.equal(normalizeReferences({references:[book("bereshit",value)]}).error,"invalid-reference");
+  }
+  assert.equal(normalizeReferences({references:[book("other","1:1")]}).error,"invalid-reference");
+  assert.equal(normalizeReferences({references:[book("bereshit",null)]}).error,"invalid-reference");
+});

@@ -7,12 +7,13 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import * as dbModule from "./db.js";
 import nodemailer from "nodemailer";
+import {installReports, reportMailer} from "./reports.js";
 import { generalLimiter, writeLimiter, sensitiveLimiter, adminLimiter } from "./middlewares/rateLimit.js";
 import { validateBody, validateQuery } from "./middlewares/validate.js";
 import { songEditSchema, linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
 import { buildSessionMiddleware } from "./auth/session.js";
 import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
-import { portions, currentReading, sourceFor, books } from "./readings.js";
+import { portions, currentReading, sourceFor, books, torahCounts } from "./readings.js";
 import { catalogue, normalizeReferences, songsFor, submission } from "./catalog.js";
 import { resolvePlatforms } from "./platforms.js";
 import { platform, uniqueUrls } from "../public/platforms.js";
@@ -126,7 +127,7 @@ app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, re
   const reading = currentReading(res.locals.validatedQuery.loc);
   const songs = catalogue(await dbModule.publicLinks());
   res.set("Cache-Control", "no-store").json({
-    portions, reading, songs, books, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
+    portions, reading, songs, books, torahCounts, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
   });
 });
 
@@ -240,6 +241,7 @@ let mailTransporter = null;
 if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
   mailTransporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
+    connectionTimeout:10000, greetingTimeout:10000, socketTimeout:15000,
     port: Number(process.env.SMTP_PORT || 587),
     secure: process.env.SMTP_SECURE === "1" || process.env.SMTP_SECURE === "true",
     auth: {
@@ -258,7 +260,7 @@ if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
     });
 }
 
-// replace the notifyNewLink function with this API-based version:
+installReports(app,dbModule,reportMailer(mailTransporter));
 async function notifyNewLink(payload) {
   const webhook = process.env.NOTIFY_WEBHOOK;
   const notifyEmail = process.env.NOTIFY_EMAIL;

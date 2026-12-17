@@ -1,3 +1,4 @@
+import { parseCitation } from "../public/citations.js";
 import { readFileSync } from "node:fs";
 import { HDate, getSedra, parshiot } from "@hebcal/core";
 import { getLeyningForParsha, NUM_VERSES } from "@hebcal/leyning";
@@ -58,31 +59,13 @@ const incipits = [
   [/^הלוא ידעת אם לא שמעת/, "Isaiah 40:28"]
 ];
 
+export const torahCounts=Object.fromEntries(portions.map(p=>[p.bookName,NUM_VERSES[p.bookName]]));
+
 export function parseReference(raw, fallback, chapterHint) {
-  let ref = String(raw || "").trim().replace(/[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]/g, "")
-    .replace(/[–—־]/g, "-").replace(/\s*\(.*?\)\s*$/, "").trim();
-  for (const [pattern, citation] of incipits) if (pattern.test(ref)) ref = citation;
-  if (/^[א-ת]{1,3}[׳'״"]?\s+[א-ת]{1,3}[׳'״"]?$/.test(ref)) {
-    const letters = "אבגדהוזחטיכלמנסעפצקרשת";
-    const values = [1,2,3,4,5,6,7,8,9,10,20,30,40,50,60,70,80,90,100,200,300,400];
-    ref = ref.replace(/[׳'״"]/g, "").split(/\s+/).map(s =>
-      [...s].reduce((n, c) => n + (values[letters.indexOf(c)] || 0), 0)).join(":");
-  }
-  if (chapterHint && /^\d+(-\d+)?$/.test(ref)) ref = chapterHint + ":" + ref;
-  const match = ref.match(/^(?:(.+?)\s+)?(\d{1,3})\s*[:,.]\s*(\d{1,3})(?:\s*-\s*(?:(\d{1,3})\s*[:,.]\s*)?(\d{1,3}))?$/);
-  if (!match) return null;
-  const book = match[1] ? aliases.get(match[1].toLowerCase()) : fallback;
-  const chapter = +match[2], first = +match[3], lastChapter = +(match[4] || chapter), last = +(match[5] || first);
-  if (!book || !books[book] || !first || !chapter || !last || chapter > lastChapter || lastChapter > chapter + 1) return null;
-  const counts = NUM_VERSES[book];
-  if (counts && (!(first <= counts[chapter]) || !(last <= counts[lastChapter]))) return null;
-  if (lastChapter === chapter && last < first) return null;
-  const count = chapter === lastChapter ? last - first + 1 : (counts?.[chapter] || 0) - first + 1 + last;
-  if (count > 60 || (lastChapter !== chapter && !counts)) return null;
-  let numbers = chapter + ":" + first;
-  if (lastChapter !== chapter) numbers += "-" + lastChapter + ":" + last;
-  else if (first !== last) numbers += "-" + last;
-  return { book, numbers, chapter, first, lastChapter, last, count };
+  let text=String(raw || "").trim().replace(/[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]/g, "");
+  for (const [pattern, citation] of incipits) if (pattern.test(text)) text=citation;
+  const ref=parseCitation(text,fallback,chapterHint,aliases,NUM_VERSES);
+  return ref && Object.hasOwn(books,ref.book) ? ref : null;
 }
 
 export function sourceFor(row) {

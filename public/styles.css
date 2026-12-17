@@ -414,3 +414,30 @@ dialog:has(#submitSong){width:min(538px,calc(100% - 24px))}
 #submitSong input,#submitSong select{scroll-margin-bottom:88px}
 #submitSong .discard,#newRef,#newUrl{scroll-margin-bottom:76px}
 @media(max-width:700px){.form-send{bottom:-18px}.admin-jump{gap:4px 16px}.admin-jump a{font-size:13px}}
+
+.selectors{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:10px;align-items:end}
+.selectors:has(.discard){grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) auto}
+.selectors.single{grid-template-columns:1fr auto}
+.selectors .discard{margin-bottom:6px}
+.selectors select{padding-inline:8px}
+.entry .hint.matched{display:flex;align-items:center;gap:5px;color:#1f56bd;font-weight:650}
+@media(max-width:480px){
+  .selectors{gap:6px}
+  .selectors select{padding-inline:5px}
+  .selectors:has(.discard){grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) 25px}
+  .selectors .discard{width:25px}
+}
+
+.report-link{font-size:inherit;gap:5px;min-height:36px;color:var(--muted);font-weight:550}
+.report-trap{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none}
+#reportForm label{min-width:0}
+#reportForm select{max-width:100%}
+#reportForm textarea{display:block;width:100%;resize:vertical;min-height:105px;max-height:36vh;margin:6px 0;padding:10px 12px;border:1px solid #cdd9ea;border-radius:10px;color:var(--ink);font:450 16px/1.45 DM,Heebo,sans-serif}
+#reportForm small{color:var(--muted);font-weight:450}
+@media(max-width:700px){
+  #footer{display:grid;grid-template-columns:1fr auto;gap:0 8px}
+  #footer .report-link{grid-area:2/2;justify-self:end}
+  #footer .cycle{grid-area:1/2;justify-self:end}
+  #footer .sources{grid-area:2/1;text-align:start}
+  #footer .sources a{margin-inline:0 4px}
+}
