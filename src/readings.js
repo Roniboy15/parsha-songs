@@ -14,6 +14,9 @@ export const portions = data.parshiot.map(p => {
   return {
     ...p, start: first.b, end: last.e, bookName: first.k,
     haftarot: { diaspora: [haftarah], israel: [haftarah] },
+    // Keep the individual intervals. Some readings skip verses or change books by custom.
+    haftRanges: [reading.haft, reading.seph].flat().filter(Boolean)
+      .map(({k,b,e})=>({book:k,start:b,end:e})),
     haftBook: reading.haftara.split(/ \d+:/)[0],
   };
 });

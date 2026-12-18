@@ -18,7 +18,8 @@ import { catalogue, normalizeReferences, songsFor, songsInChapter, submission } 
 import { resolvePlatforms } from "./platforms.js";
 import { platform, uniqueUrls } from "../public/platforms.js";
 import { visitData } from "./visits.js";
-import { passage, spotifyCover } from "./media.js";
+import {installMarks} from "./marks.js";
+import { spotifyCover } from "./media.js";
 import TANACH_FALLBACK from "./data/tanachFallback.js";
 const {
   findSongByTitleUrl,
@@ -139,18 +140,19 @@ app.get("/api/platforms/:id", async (req,res) => {
   res.json({urls});
 });
 
+const markedPassage=await installMarks(app,dbModule,dbModule.usePg);
 app.get("/api/passage/:id", async (req, res) => {
   if (!/^[1-9][0-9]{0,8}$/.test(req.params.id) || !["de","en","he"].includes(req.query.lang)) {
     return res.sendStatus(400);
   }
   const [row] = await dbModule.publicLinks(Number(req.params.id));
   const position = req.query.position ?? "0";
-  if (!/^\d{1,2}$/.test(position)) return res.sendStatus(400);
+  if (!/^\d{1,3}$/.test(position) || Number(position)>119) return res.sendStatus(400);
   const citation = row && submission(row).references[Number(position)];
   const ref = citation && sourceFor(citation).ref;
   if (!ref) return res.sendStatus(404);
   try {
-    res.set("Cache-Control", req.query.v ? "private, max-age=3600" : "private, no-cache").json(await passage(ref, req.query.lang));
+    res.set("Cache-Control", "private, no-cache").json(await markedPassage(row,ref,req.query.lang));
   } catch {
     res.status(502).json({ error: "passage-unavailable" });
   }

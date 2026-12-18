@@ -61,6 +61,12 @@ export function previewPortions(portions, selected, value, verseCounts) {
   return [...matches];
 }
 
+export function haftarahPortions(portions,refs) {
+  return portions.filter(p=>p.haftRanges.some(range=>refs.some(ref=>ref &&
+    ref.book===range.book && ref.chapter*1000+ref.first<=coordinate(range.end) &&
+    ref.lastChapter*1000+ref.last>=coordinate(range.start))));
+}
+
 // Free-standing passages use the book's chapter lengths, independently of the Haftarah.
 export function tanachReferences(book,value,chapterHint) {
   if (!book || !value?.trim()) return [];

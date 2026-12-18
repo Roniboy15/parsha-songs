@@ -57,6 +57,49 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
     assert.ok(data.verses.every(v=>!!v.translation === (lang!=="he")));
   }
   assert.equal((await fetch(verseUrl+"fr")).status,400);
+  const markBody=async(language,ranges)=>{
+    const {marks}=await (await fetch(verseUrl+language)).json();
+    return {link:row.link_id,position:0,language,ranges,revision:marks[language].revision};
+  };
+  const highlights=async language=>(await (await fetch(verseUrl+language)).json()).marks;
+  const markQueue=async()=>(await fetch(base+"/api/admin/marks",{headers:{cookie}})).json();
+  const publish=(body,auth=cookie)=>fetch(base+"/api/admin/marks",{
+    method:"PUT",headers:{"Content-Type":"application/json",cookie:auth},body:JSON.stringify(body)
+  });
+  const suggestion=await markBody("he",[[0,0],[3,4]]);
+  assert.equal((await fetch(base+"/api/admin/marks")).status,401);
+  assert.equal((await publish(suggestion,"")).status,401);
+  for(const change of [{ranges:[[3,2]]},{ranges:[[0,19999]]},{ranges:[[-1,0]]},{language:"fr"},{status:"approved"}]) {
+    assert.equal((await post("/api/marks",{...suggestion,...change})).status,400);
+  }
+  assert.equal((await post("/api/marks",{...suggestion,position:1})).status,404);
+  assert.equal((await (await post("/api/marks",suggestion)).json()).status,"pending");
+  assert.equal((await post("/api/marks",suggestion)).status,409);
+  const [pendingMark]=await markQueue();
+  assert.deepEqual(pendingMark.ranges,suggestion.ranges);
+  assert.deepEqual((await highlights("en")).he.ranges,[]);
+  const approveMark="/api/admin/marks/"+pendingMark.id+"/approve";
+  const target={link:suggestion.link,position:0};
+  assert.equal((await post(approveMark,target)).status,401);
+  assert.equal((await post(approveMark,target,cookie)).status,200);
+  assert.equal((await post(approveMark,target,cookie)).status,409);
+  assert.deepEqual(await markQueue(),[]);
+  assert.deepEqual((await highlights("de")).he.ranges,suggestion.ranges);
+  assert.deepEqual((await highlights("de")).de.ranges,[]);
+  assert.equal((await publish({...suggestion,ranges:[]})).status,409);
+  const other=await markBody("en",[[1,3]]);
+  assert.equal((await post("/api/marks",other)).status,200);
+  const [toReject]=await markQueue();
+  const rejectPath=base+"/api/admin/marks/"+toReject.id;
+  assert.equal((await fetch(rejectPath,{method:"DELETE"})).status,401);
+  assert.equal((await fetch(rejectPath,{method:"DELETE",headers:{cookie}})).status,200);
+  assert.deepEqual(await markQueue(),[]);
+  assert.deepEqual((await highlights("en")).en.ranges,[]);
+  assert.equal((await publish(other)).status,200);
+  assert.deepEqual((await highlights("en")).en.ranges,other.ranges);
+  assert.deepEqual((await highlights("en")).he.ranges,suggestion.ranges);
+  assert.equal((await publish(await markBody("he",[]))).status,200);
+  assert.deepEqual((await highlights("he")).he.ranges,[]);
   const payload={
     song:{title:"Local test",external_url:"https://open.spotify.com/track/3ET5BZ6WcxRZKL2HXUxPds",
       urls:["https://zingmusic.app/track/123","https://youtu.be/abcdefghijk"]},

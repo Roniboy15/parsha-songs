@@ -1,5 +1,7 @@
+import {editMarks,reviewMarks,verseLines} from "./mark-editor.js";
+import { artistKey,setupArtists } from "./artists.js";
 import { showStatistics } from "./statistics.js";
-import { previewPortions, tanachReferences } from "./citations.js";
+import { haftarahPortions, previewPortions, tanachReferences } from "./citations.js";
 import { platform, uniqueUrls, universalLink } from "./platforms.js";
 import { languages, translate, germanBooks } from "./i18n.js";
 import { api, icon, escape as esc, media } from "./ui.js";
@@ -22,7 +24,7 @@ const portionUrl = p => "/?p=" + p.id;
 const norm = s => String(s || "").normalize("NFD").toLowerCase().replaceAll("sch","sh").replace(/[\p{M}‘’'־\s.,:–-]/gu, "");
 const reference = s => s.book ? `${esc(book(s.book))} <bdi dir="ltr">${esc(s.numbers.replaceAll("-","–"))}</bdi>` : "";
 const readingRange = ps => ({book:ps[0].bookName,numbers:ps[0].start + "–" + ps.at(-1).end});
-const belongs = (r,p) => r.parasha_id===p.id && r.target_kind!=="tanach";
+const belongs = (r,p) => (r.parasha_id===p.id && r.target_kind==="parasha") || r.haftIds.includes(p.id);
 const isSelected = r => selected.some(p=>belongs(r,p));
 const selectedSongs = () => library.songs.filter(s=>s.references.some(isSelected));
 const findSong = article => library.songs.find(s=>s.id===Number(article.dataset.id));
@@ -48,7 +50,8 @@ function shell() {
       </label>
       ${addButton(`<span>${t("add")}</span><span>${t("addShort")}</span>`)}
     </div>`;
-  $("#footer").innerHTML = `<span dir="ltr">© ${new Date().getFullYear()} Parasha Songs</span>
+  $("#footer").innerHTML = `<div class="copyright"><span dir="ltr">© ${new Date().getFullYear()} Parasha Songs</span>
+      <button type="button" data-action="about" aria-haspopup="dialog">${t("about")}</button></div>
     <div class="sources"><a href="https://www.hebcal.com/" target="_blank" rel="noopener">Hebcal</a> · <a href="https://www.sefaria.org/" target="_blank" rel="noopener">Sefaria</a></div>
     <button class="report-link" data-action="report" aria-haspopup="dialog">${icon("flag",16)}${t("report")}</button>
     <label class="cycle">${icon("location",16)}${t(loc)}${icon("down",14)}
@@ -64,7 +67,7 @@ function hero() {
   const nameEn = selected.map(p=>p.name_en).join("–");
   const nameHe = selected.map(p=>p.name_he).join("־");
   const date = new Date(library.reading.date+"T12:00:00").toLocaleDateString(lang, {year:"numeric", month:"long",day:"numeric"});
-  return `<section class="hero">
+  return `<section class="hero" data-book="${selected[0].book}">
     <div class="eyebrow">${week ? t(library.reading.skipped ? "coming" : "week") : t("portion")}</div>
     <h1 class="${nameEn.length>10?"long":nameEn.length>8?"tight":""}">${lang==="he" ? nameHe : `${nameEn}<span lang="he" dir="rtl">${nameHe}</span>`}</h1>
     <div class="meta"><span>${icon("book")}${reference(readingRange(selected))}</span>
@@ -81,9 +84,10 @@ function cover(m) {
 }
 
 function refLabel(r, context=true) {
-  const p=lookup(r.parasha_id);
-  return [context && p ? `<a href="${portionUrl(p)}" data-nav>${name(p)}</a>` : "",
-    r.target_kind==="haftarah" ? t("haft") : "",
+  const ids=r.haftIds.length ? r.haftIds : [r.parasha_id];
+  const links=ids.map(lookup).filter(p=>p && (context || ids.length>1 || !selected.includes(p)))
+    .map(p=>`<a href="${portionUrl(p)}" data-nav>${name(p)}</a>`);
+  return [r.haftIds.length ? t("haft") : "",links.join(", "),
     r.source?.numbers ? reference(r.source) : esc(r.verse_ref)].filter(Boolean).join(' <i>·</i> ');
 }
 
@@ -93,6 +97,9 @@ function orderedRefs(row) {
 }
 
 function credits(row) {
+  if (artistKey(row.singer) && artistKey(row.singer)===artistKey(row.composer)) {
+    return `<div class="byline"><span>${t("bothRoles")} · <bdi>${esc(row.singer)}</bdi></span></div>`;
+  }
   const parts=["singer","composer"].filter(k=>row[k]).map(k=>`<span>${t(k)} · <bdi>${esc(row[k])}</bdi></span>`);
   return parts.length?`<div class="byline">${parts.join("")}</div>`:"";
 }
@@ -126,24 +133,40 @@ function loadPassage(el) {
   const refs=orderedRefs(row);
   el.innerHTML=refs.map(r=>`<section class="citation">
     ${refs.length>1?`<div class="reference">${icon("book",16)}<span>${refLabel(r)}</span></div>`:""}
-    <div class="verse-text" data-link="${r.id}" data-position="${r.position}" data-revision="${row.revision}">
+    <div class="verse-text" data-link="${r.id}" data-position="${r.position}">
       ${r.source.ref ? loading : `<p class="notice">${esc(r.verse_ref) || t("missing")}</p>`}
     </div></section>`).join("")+
     (!admin ? `<button class="link extend" data-action="extend">${icon("plus",15)}${t("extra")}</button>`:"");
   for (const child of el.querySelectorAll(".verse-text:has(.loader)")) loadVerse(child);
 }
 
+// A language switch re-renders expanded cards. Share in-flight reads and
+// reuse recent passages only within this library snapshot.
+const passageCache=new Map();
+function readPassage(el) {
+  const key=`/api/passage/${el.dataset.link}?lang=${lang}&position=${el.dataset.position}&marks=1`;
+  const cached=passageCache.get(key);
+  if (cached && cached.expires>Date.now()) return cached.promise;
+  if (passageCache.size>=96) passageCache.delete(passageCache.keys().next().value);
+  const promise=api(key).catch(error=>{
+    if (passageCache.get(key)?.promise===promise) passageCache.delete(key);
+    throw error;
+  });
+  passageCache.set(key,{promise,expires:Date.now()+60000});
+  return promise;
+}
+
 async function loadVerse(el) {
   el.innerHTML=loading;
   try {
-    const result=await api(`/api/passage/${el.dataset.link}?lang=${lang}&position=${el.dataset.position}&v=${el.dataset.revision}`);
+    const result=await readPassage(el);
     if (!el.isConnected) return;
-    const lines = key => result.verses.map(v =>
-      `<span><sup dir="ltr">${esc(v.number)}</sup>${esc(v[key] || t("untranslated"))}</span>`).join(" ");
+    el.passage=result;
     el.innerHTML = `<div class="columns">
-      ${lang!=="he"?`<div class="translated"><p>${lines("translation")}</p></div>` : ""}
-      <div class="original" dir="rtl" lang="he"><p>${lines("text")}</p></div>
-    </div><div class="credit"><a target="_blank" rel="noopener" href="${esc(result.url)}" title="${esc(result.credits.join(" · "))}">${t("source")} · Sefaria ${icon("external",12)}</a></div>`;
+      ${lang!=="he"?`<div class="translated"><p>${verseLines(result,lang,t)}</p></div>` : ""}
+      <div class="original" dir="rtl" lang="he"><p>${verseLines(result,"he",t)}</p></div>
+    </div><div class="credit"><a target="_blank" rel="noopener" href="${esc(result.url)}" title="${esc(result.credits.join(" · "))}">${t("source")} · Sefaria ${icon("external",12)}</a>
+      <button class="mark-link" data-action="mark" aria-haspopup="dialog">${icon("marker",14)}${t("markWords")}</button></div>`;
   } catch {
     el.innerHTML = `<p class="notice">${t("unavailable")} <button class="link" data-action="retryVerse">${t("retry")}</button></p>`;
   }
@@ -201,7 +224,7 @@ function results() {
   let html = "";
   if (page==="search") {
     const rows = library.songs.filter(s => includes(s.song_title,s.singer,s.composer) || s.references.some(r=>includes(
-      r.hebrew,...names(lookup(r.parasha_id)),r.verse_ref, r.source.book+" "+r.source.numbers,
+      r.hebrew,...names(lookup(r.parasha_id)),...r.haftIds.flatMap(id=>names(lookup(id))),r.verse_ref, r.source.book+" "+r.source.numbers,
       ...(r.source.book==="Psalms"?["Tehillim "+r.source.numbers,"Tehilim "+r.source.numbers]:[]),
       book(r.source.book)+" "+r.source.numbers,library.books[r.source.book]+" "+r.source.numbers)));
     html = rows.slice(0,listLimit).map(s=>songCard(s,false,true)).join("");
@@ -216,7 +239,7 @@ function results() {
         <strong>${name(p)}</strong>${lang!=="he"?`<span lang="he">${p.name_he}</span>`:""}
         <small>${icon("music",14)}${n}</small></a>`);
     }
-    html = [...groups].map(([b,group])=>`<h2>${book(b)}</h2><div class="grid">${group}</div>`).join("");
+    html = [...groups].map(([b,group])=>`<h2 class="book-title" data-book="${library.portions.find(p=>p.bookName===b).book}">${book(b)}</h2><div class="grid">${group}</div>`).join("");
   }
   $("#results").innerHTML = html || `<div class="empty">${t("noResults")}</div>`;
 }
@@ -271,7 +294,12 @@ async function choosePlatform(row) {
   } catch { if (slot.isConnected) draw(); }
 }
 
-function reportProblem() {
+function about() {
+  modal(t("aboutTitle"),`<p>${t("aboutText")}</p><p>${t("aboutNote")}</p>
+    <button class="link" data-action="note">${icon("flag",16)}${t("report")}</button>`);
+}
+
+function reportProblem(note=false) {
   const categories=[["verse","reportVerse"],["link","reportLink"],["song","reportSong"],["site","reportSite"],["other","reportOther"]];
   const songs=[...library.songs].sort((a,b)=>a.song_title.localeCompare(b.song_title,lang));
   modal(t("report"),`<form id="reportForm">
@@ -292,6 +320,7 @@ function reportProblem() {
     <button class="primary" type="submit" disabled>${t("reportSend")}</button>
   </form>`);
   const form=$("#reportForm"), fields=form.elements, button=form.querySelector("[type=submit]");
+  if (note) fields.category.value="other";
   const status=form.querySelector(".message");
   let token;
   async function prepare() {
@@ -364,7 +393,11 @@ function addSong(existing, editing=false, pending=false) {
       <small>${listRefs(orderedRefs(existing))}</small>
       <small>${existing.urls.map(u=>esc(platform(u).service || new URL(u).hostname)).join(" · ")}</small></div>` :
       `${locked?`<small>${t("sharedNotice")}</small>`:""}${field("title",200)}
-      <div class="artists">${field("singer",160)}${field("composer",160)}</div>`}
+      <div class="artists">
+        <div class="artist-field">${field("singer",160)}</div>
+        <div class="artist-field">${field("composer",160)}</div>
+        ${locked?"":`<label class="same-artist"><input type="checkbox" name="sameArtist">${t("sameArtist")}</label>`}
+      </div>`}
     <div class="url-group">
       ${extending ? "" : `<label>${t("url")} ${optional}<input type="url" name="url" maxlength="2048" placeholder="https://…" dir="ltr"
         value="${esc(existing?.song_url)}" ${locked?"readonly":""}></label>
@@ -380,6 +413,7 @@ function addSong(existing, editing=false, pending=false) {
   </form>`);
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
   const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
+  setupArtists(form,library.songs);
   let busy=false;
   const hasReference=g=>g.querySelector(".portion-pick").value || g.querySelector(".ref").value.trim() ||
     otherBook(g.querySelector(".book-pick").value);
@@ -427,9 +461,11 @@ function addSong(existing, editing=false, pending=false) {
       portion.options[0].textContent=selectedBook ? t("automatic") : t("unassigned");
       input.placeholder=t("range",range.match(/\d+:\d+/)?.[0] || "1:1");
       const freeRefs=other ? tanachReferences(other,value) : [];
+      const matches=freeRefs.length ? haftarahPortions(library.portions,freeRefs) : [];
+      const related=matches.length ? "<br>"+esc(t("haft"))+" · "+matches.map(p=>esc(name(p))).join(", ") : "";
       if (other && value && !freeRefs.length && !unchanged) input.setCustomValidity(t("invalidTanach"));
       hint.classList.toggle("matched",!!(predicted.length || freeRefs.length));
-      hint.innerHTML=other ? (freeRefs.length ? icon("check",15)+"<span>"+reference({book:other.title_en,numbers:freeRefs.map(r=>r.numbers).join(", ")})+"</span>" :
+      hint.innerHTML=other ? (freeRefs.length ? icon("check",15)+"<span>"+reference({book:other.title_en,numbers:freeRefs.map(r=>r.numbers).join(", ")})+related+"</span>" :
         esc(t("tanachHint"))) : haft ? esc(range.replace(p.haftBook,book(p.haftBook))) :
         predicted.length ? icon("check",15)+esc(t("appears",predicted.map(name).join(" · "))) :
         !selectedBook && value ? esc(t("chooseBook")) :
@@ -547,12 +583,16 @@ function addSong(existing, editing=false, pending=false) {
 }
 
 function listRefs(refs) {
-  return refs.map(r=>[lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id==="unassigned"?t("unassigned"):
-    book(otherBook(sourceId(r))?.title_en || r.parasha_id),
-    r.target_kind==="haftarah"?t("haft"):"",r.verse_ref].filter(Boolean).map(esc).join(" · ")).join("<br>");
+  return refs.map(r=>{
+    const label=lookup(r.parasha_id)?name(lookup(r.parasha_id)):r.parasha_id==="unassigned"?t("unassigned"):
+      book(otherBook(sourceId(r))?.title_en || r.parasha_id);
+    const source=r.haftIds?.length ? [t("haft"),r.haftIds.map(lookup).filter(Boolean).map(name).join(", "),
+      r.target_kind==="tanach"?label:""] : [label,r.target_kind==="haftarah"?t("haft"):""];
+    return [...source,r.verse_ref].filter(Boolean).map(esc).join(" · ");
+  }).join("<br>");
 }
 
-let pending=[];
+let pending=[],markQueue=[];
 async function refreshAdmin() {
   const query=adminPage ? $("#query")?.value : "";
   const limit=listLimit;
@@ -561,6 +601,23 @@ async function refreshAdmin() {
     $("#query").value=query || "";
     listLimit=limit;
     results();
+  }
+}
+
+function updateMarkQueue() {
+  const jump=$('a[href="#markQueue"]');
+  if (!jump) return;
+  const ids=new Set(markQueue.map(m=>m.id));
+  for (const row of main.querySelectorAll(".mark-row")) {
+    if (!ids.has(row.querySelector("button").dataset.id)) row.remove();
+  }
+  if (!ids.size) {
+    jump.remove();
+    $("#markQueue").remove();
+  } else {
+    const label=t("marks")+" ("+ids.size+")";
+    jump.innerHTML=label+" "+icon("down",15);
+    $("#markQueue").textContent=label;
   }
 }
 
@@ -580,9 +637,10 @@ async function showAdmin() {
     };
     return;
   }
-  pending=await api("/api/admin/links/pending");
+  [pending,markQueue]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks")]);
   main.innerHTML = `<div class="heading"><h2>${t("review")}</h2><button class="link" data-action="logout">${t("logout")}</button></div>
     <div class="admin-jump"><a class="link" href="#pending">${t("pending")} (${pending.length}) ${icon("down",15)}</a>
+      ${markQueue.length?`<a class="link" href="#markQueue">${t("marks")} (${markQueue.length}) ${icon("down",15)}</a>`:""}
       <a class="link" href="#allSongs">${t("all")} (${library.songs.length}) ${icon("down",15)}</a></div>
     <section id="statistics"></section>
     <h3 id="pending">${t("pending")} (${pending.length})</h3>
@@ -592,6 +650,11 @@ async function showAdmin() {
       <div class="actions"><button class="primary" data-action="approve">${t("approve")}</button>
       <button class="link" data-action="editPending">${t("edit")}</button>
       <button class="danger" data-action="reject">${t("reject")}</button></div></article>`).join("")}
+    ${markQueue.length?`<h3 id="markQueue">${t("marks")} (${markQueue.length})</h3>
+      ${markQueue.map(m=>`<article class="review mark-row">
+        <div><strong dir="auto">${esc(m.title)}</strong><div>${reference(m.source)} · ${languages[m.language]}</div></div>
+        <button class="link" data-action="reviewMark" data-id="${m.id}">${t("reviewMarks")}</button>
+      </article>`).join("")}`:""}
     <h3 id="allSongs">${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
   showStatistics($("#statistics"),lang,t);
   $("#query").oninput = results;
@@ -615,6 +678,7 @@ async function render() {
 async function init() {
   try {
     library = await api("/api/library?loc="+loc);
+    passageCache.clear();
     await render();
   } catch (err) {
     console.error(err);
@@ -649,12 +713,43 @@ document.addEventListener("click",async e=>{
       case "add": addSong(); break;
       case "close": dialog.close(); break;
       case "share": await share(); break;
+      case "about": about(); break;
+      case "note": reportProblem(true); break;
       case "report": reportProblem(); break;
       case "toggle": setOpen(article,article.querySelector(".passage").hidden); break;
       case "listen": await choosePlatform(findSong(article)); break;
       case "extend": addSong(findSong(article)); break;
       case "edit": addSong(findSong(article),true); break;
       case "editPending": addSong(pending.find(s=>s.id===Number(id)),true,true); break;
+      case "mark": {
+        const el=btn.closest(".verse-text");
+        const song=findSong(article);
+        const ref=song.references.find(r=>r.id===+el.dataset.link && r.position===+el.dataset.position);
+        editMarks({el,title:song.song_title,citation:reference(ref.source),lang,admin,t,dialog,modal,
+          done:async()=>{
+            if (admin) {
+              passageCache.clear();
+              await loadVerse(el);
+              if (markQueue.length) {
+                markQueue=await api("/api/admin/marks");
+                updateMarkQueue();
+              }
+            }
+            toast(t(admin?"saved":"marksSent"));
+          }});
+        break;
+      }
+      case "reviewMark": {
+        const item=markQueue.find(m=>m.id===btn.dataset.id);
+        await reviewMarks({item,t,dialog,modal,citation:reference(item.source),done:async approved=>{
+          markQueue=markQueue.filter(m=>m.id!==item.id);
+          updateMarkQueue();
+          const verse=main.querySelector(`.verse-text[data-link="${item.link}"][data-position="${item.position}"]`);
+          if (approved) passageCache.clear();
+          if (approved && verse) await loadVerse(verse);
+        }});
+        break;
+      }
       case "retryVerse": await loadVerse(btn.closest(".verse-text")); break;
       case "more": listLimit+=12; results(); break;
       case "retry": main.innerHTML=loading; await init(); break;

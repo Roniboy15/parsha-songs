@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import { portions, parseReference, sourceFor, validForPortion } from "./readings.js";
-import { sectionsOf, splitInput, tanachReferences } from "../public/citations.js";
+import { haftarahPortions, sectionsOf, splitInput, tanachReferences } from "../public/citations.js";
 import tanach from "./data/tanachFallback.js";
 import { hebrewText } from "./media.js";
 import { uniqueUrls } from "../public/platforms.js";
@@ -99,7 +99,10 @@ export function catalogue(rows) {
       if (song.references.some(r=>r.parasha_id===entry.parasha_id && r.target_kind===entry.target_kind &&
         r.source.book===source.book && r.source.numbers===source.numbers &&
         (source.ref || r.verse_ref===entry.verse_ref))) continue;
-      song.references.push({...entry,id:row.id,position,source,hebrew:hebrewText(source.ref)});
+      const haftIds = ["tanach","haftarah"].includes(entry.target_kind) && source.ref ?
+        haftarahPortions(portions,[source.ref]).map(p=>p.id) : [];
+      if (entry.target_kind==="haftarah" && !haftIds.includes(entry.parasha_id)) haftIds.unshift(entry.parasha_id);
+      song.references.push({...entry,id:row.id,position,source,haftIds,hebrew:hebrewText(source.ref)});
     }
   }
   return [...songs.values()].map(song=>{
@@ -116,8 +119,12 @@ export function catalogue(rows) {
 
 export function songsFor(songs, id, kind) {
   return songs.flatMap(song=>{
-    const ref=song.references.find(r=>r.parasha_id===id && ["parasha","haftarah"].includes(r.target_kind) && (!kind || r.target_kind===kind));
-    return ref ? [{...song,...ref}] : [];
+    const ref=song.references.find(r=>
+      (kind!=="haftarah" && r.parasha_id===id && r.target_kind==="parasha") ||
+      (kind!=="parasha" && r.haftIds.includes(id)));
+    if (!ref) return [];
+    const match=ref.haftIds.includes(id) ? {target_kind:"haftarah",parasha_id:id,target_id:id+"-haftarah"} : {};
+    return [{...song,...ref,...match}];
   });
 }
 

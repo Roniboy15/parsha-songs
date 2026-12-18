@@ -19,9 +19,23 @@ export const writeLimiter = rateLimit({
   ...commonOptions,
 });
 
+// A suggestion in Hebrew and one in translation count separately.
+export const markLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 20,
+  ...commonOptions,
+});
+
 export const sensitiveLimiter = rateLimit({
   windowMs: 10 * 60 * 1000, // 10 minutes
   max: 10,                  // deletes, test notify
+  ...commonOptions,
+});
+
+// Loading or reviewing highlights must not consume the login/logout quota.
+export const markReviewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
   ...commonOptions,
 });
 
