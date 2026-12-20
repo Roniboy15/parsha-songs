@@ -106,7 +106,7 @@ export async function installMarks(app,db,usePg) {
     res.status(status==="limited"?429:409).json({error:status});
   }
 
-  app.post("/api/marks",markLimiter,validateBody(schema),(req,res)=>save(req,res,false));
+  app.post("/api/marks",markLimiter,validateBody(schema),(req,res)=>save(req,res,res.locals.isAdmin===true));
   app.put("/api/admin/marks",requireAdmin,markReviewLimiter,validateBody(schema),(req,res)=>save(req,res,true));
   app.get("/api/admin/marks",requireAdmin,markReviewLimiter,async(req,res)=>{
     const rows=await read("SELECT * FROM verse_marks WHERE pending=1 ORDER BY created_ms");

@@ -25,8 +25,6 @@ const {
   findSongByTitleUrl,
   insertSong,
   insertLink,
-  deleteLink,
-  deleteSong,
   approveLinkByToken,
   approveLinkById,
   rejectLinkById,
@@ -106,6 +104,7 @@ function escapeHtml(value) {
 
 app.get("/api/parshiot", (req, res) => res.json(portions));
 app.use("/api", generalLimiter);
+app.get("/api/session",(req,res)=>res.set("Cache-Control","private, no-store").json({isAdmin:res.locals.isAdmin}));
 app.get("/api/tanach/books", (req, res) => res.json(TANACH_FALLBACK));
 
 // NEW: GET /api/links-tanach?book_id=&chapter=
@@ -128,7 +127,7 @@ app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, re
   const reading = currentReading(res.locals.validatedQuery.loc);
   const songs = catalogue(await dbModule.publicLinks());
   res.set("Cache-Control", "no-store").json({
-    portions, reading, songs, books, torahCounts, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
+    isAdmin:res.locals.isAdmin, portions, reading, songs, books, torahCounts, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
   });
 });
 
@@ -364,18 +363,24 @@ app.get("/api/links", validateQuery(linksListQuerySchema), async (req, res) => {
   res.json(rows);
 });
 
-// 5) DELETE /api/links/:id
-app.delete("/api/links/:id", sensitiveLimiter, requireAdmin, async (req, res) => {
-  const { id } = req.params;
-  const deleted = await deleteLink(id);
-  res.json({ ok: true, deleted });
-});
+// Existing DELETE URLs now hide the selected record. Only admins see archived entries.
+function archiveAction(kind,hidden) {
+  return async(req,res)=>{
+    const {id}=req.params;
+    const valid=kind==="songs" ? /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id) : /^[1-9]\d{0,8}$/.test(id);
+    if (!valid) return res.status(400).json({error:"invalid-id"});
+    const changed=await dbModule.setArchived(kind,id,hidden);
+    if (!changed) return res.status(404).json({error:"missing-song"});
+    res.json({ok:true,archived:hidden});
+  };
+}
+for (const kind of ["links","songs"]) {
+  app.delete("/api/"+kind+"/:id",requireAdmin,sensitiveLimiter,archiveAction(kind,true));
+  app.post("/api/admin/archive/"+kind+"/:id/restore",requireAdmin,adminLimiter,archiveAction(kind,false));
+}
 
-// 6) DELETE /api/songs/:id  (rarely used)
-app.delete("/api/songs/:id", sensitiveLimiter, requireAdmin, async (req, res) => {
-  const { id } = req.params;
-  const deleted = await deleteSong(id);
-  res.json({ ok: true, deleted_song: deleted });
+app.get("/api/admin/archive",requireAdmin,async(req,res)=>{
+  res.set("Cache-Control","private, no-store").json(await dbModule.archivedItems());
 });
 
 // total songs endpoint (uses db.js helper that works for both backends)

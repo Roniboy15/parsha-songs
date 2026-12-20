@@ -1,6 +1,8 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from "node:crypto";
 import {ipKeyGenerator,rateLimit} from "express-rate-limit";
 import {z} from "zod";
+import {requireAdmin} from "./middlewares/adminAuth.js";
+import {sensitiveLimiter} from "./middlewares/rateLimit.js";
 import {clientAddress} from "./visits.js";
 
 const sha=value=>createHash("sha256").update(value).digest("hex");
@@ -23,39 +25,95 @@ const schema=z.object({
   token:z.string().max(160)
 }).strict();
 
+function deliveryError(code,retry=false) {
+  return Object.assign(new Error("Report delivery failed"),{deliveryCode:code,retry});
+}
+
 export function reportMailer(transport,env=process.env) {
   const to=reportRecipient(env);
   if (!to) return null;
-  const sender=env.NOTIFY_FROM || env.SMTP_USER;
-  if (!sender || (!env.BREVO_API_KEY && !transport)) return null;
+  const key=env.BREVO_API_KEY?.trim();
+  const from=env.NOTIFY_FROM?.trim() || env.SMTP_USER?.trim();
+  const sender=from?.match(/<([^<>]+)>/)?.[1].trim() || from;
+  if (!sender || (!key && !transport)) return null;
   return async ({subject,text})=>{
-    if (env.BREVO_API_KEY) {
-      const result=await fetch("https://api.brevo.com/v3/smtp/email",{
-        method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",
-        headers:{"api-key":env.BREVO_API_KEY,"Content-Type":"application/json","Accept":"application/json"},
-        body:JSON.stringify({sender:{email:sender,name:"Parasha Songs"},to:[{email:to}],subject,textContent:text})
-      });
-      if (!result.ok) throw new Error("Mail service rejected the report");
-    } else {
+    if (key) {
+      const htmlContent="<pre>"+text.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")+"</pre>";
+      let result;
+      try {
+        result=await fetch("https://api.brevo.com/v3/smtp/email",{
+          method:"POST",signal:AbortSignal.timeout(10000),redirect:"error",
+          headers:{"api-key":key,"Content-Type":"application/json","Accept":"application/json"},
+          body:JSON.stringify({sender:{email:sender,name:"Parasha Songs"},to:[{email:to}],subject,textContent:text,htmlContent})
+        });
+      } catch {throw deliveryError("brevo-network",true);}
+      if (result.ok) return;
+      const {code}=await result.json().catch(()=>({}));
+      const reason=["unauthorized","permission_denied","not_enough_credits","invalid_parameter","missing_parameter","unauthorized_ip","invalid_sender"].includes(code)?code:"rejected";
+      if (!transport || result.status===429 || result.status>=500) {
+        throw deliveryError("brevo-"+result.status+"-"+reason,result.status===429 || result.status>=500);
+      }
+    }
+    try {
       const info=await transport.sendMail({from:sender,to,subject,text,disableFileAccess:true,disableUrlAccess:true});
-      if (!info.accepted?.length) throw new Error("Report recipient rejected");
+      if (!info.accepted?.length) throw deliveryError("smtp-rejected");
+    } catch(error) {
+      if (error.deliveryCode) throw error;
+      const code=["EAUTH","EENVELOPE","ECONNECTION","ETIMEDOUT","ESOCKET","EDNS"].includes(error.code)?error.code:"failed";
+      throw deliveryError("smtp-"+code,code!=="EAUTH" && code!=="EENVELOPE");
     }
   };
 }
 
 export function installReports(app,db,send,clock=Date.now) {
+  async function deliver(ticket,manual=false) {
+    const job=await db.claimReport(ticket,clock(),manual);
+    if (!job) return null;
+    let failure=null,delay=0;
+    try {
+      if (!send) throw deliveryError("not-configured");
+      await send({subject:job.subject,text:job.body});
+    } catch(error) {
+      failure=error.deliveryCode || "unavailable";
+      if (error.retry && job.attempts<=2) delay=job.attempts===1?300000:3600000;
+      console.warn("Report delivery:",failure);
+    }
+    const state=!failure?"sent":delay?"queued":"failed";
+    await db.finishReport(ticket,job.attempts,state,failure,clock()+delay);
+    return {state,failure};
+  }
+  let running=false;
+  async function processQueue(){
+    if (running) return;
+    running=true;
+    try {
+      for (const {ticket} of await db.dueReports(clock())) await deliver(ticket);
+    } catch {console.error("Report queue unavailable");}
+    finally {running=false;}
+  }
+  const timer=setInterval(processQueue,60000);
+  timer.unref();
+
+  app.get("/api/admin/reports",requireAdmin,async(req,res)=>{
+    res.set("Cache-Control","private, no-store").json(await db.reportInbox(clock()));
+  });
+  app.post("/api/admin/reports/:ticket/retry",requireAdmin,sensitiveLimiter,async(req,res)=>{
+    if (!/^[a-f0-9]{64}$/.test(req.params.ticket)) return res.sendStatus(400);
+    const result=await deliver(req.params.ticket,true);
+    if (!result) return res.status(409).json({error:"not-pending"});
+    res.json(result);
+  });
+
   const secret=process.env.SESSION_SECRET || randomBytes(32);
   const mac=value=>createHmac("sha256",secret).update("report:"+value).digest("hex");
   const requester=req=>mac("ip:"+ipKeyGenerator(clientAddress(req) || "unknown"));
   const attempts=rateLimit({windowMs:600000,limit:8,keyGenerator:requester,standardHeaders:true,legacyHeaders:false,message:{error:"limited"}});
   app.get("/api/reports/token",(req,res)=>{
     res.set("Cache-Control","no-store");
-    if (!send) return res.status(503).json({error:"unavailable"});
     const stamp=clock()+"."+randomBytes(16).toString("hex");
     res.json({token:stamp+"."+mac(stamp+requester(req)),wait:2000});
   });
   app.post("/api/reports",attempts,async(req,res)=>{
-    if (!send) return res.status(503).json({error:"unavailable"});
     if (req.get("sec-fetch-site")==="cross-site" || !req.is("application/json")) return res.sendStatus(403);
     const input=schema.safeParse(req.body);
     if (!input.success) return res.status(400).json({error:"invalid"});
@@ -71,17 +129,18 @@ export function installReports(app,db,send,clock=Date.now) {
     if (songId && !song) return res.status(400).json({error:"invalid"});
     const fingerprint=mac("message:"+songId+":"+message.normalize("NFKC").toLowerCase().replace(/[\s\p{Cf}]+/gu," "));
     const ticket=sha(token);
-    const decision=await db.reserveReport(ticket,sender,fingerprint,clock());
+    const subject="Parasha Songs · Meldung · "+categories[category];
+    const text=[subject,song ? "Lied #"+song.id+" · "+song.song_title.replace(/[\r\n]/g," ") : "",
+      "","Nachricht eines Besuchers","",message].join("\n");
+    const decision=await db.reserveReport(ticket,sender,fingerprint,clock(),{subject,text});
     if (decision!=="send") return res.status(decision==="duplicate"?409:429).json({error:decision});
-    try {
-      const subject="Parasha Songs · Meldung · "+categories[category];
-      const text=[subject,song ? "Lied #"+song.id+" · "+song.song_title.replace(/[\r\n]/g," ") : "",
-        "","Nachricht eines Besuchers","",message].join("\n");
-      await send({subject,text});
-      res.json({ok:true});
-    } catch {
-      await db.releaseReport(ticket);
-      res.status(502).json({error:"delivery"});
-    }
+    const result=await deliver(ticket);
+    // The inbox write succeeded even when the mail service is unavailable.
+    const accepted=result?.state==="sent";
+    const failure=result?.failure || "";
+    const categoryCode=/401|403|EAUTH/.test(failure)?"authorization":
+      /network|ETIMEDOUT|ECONNECTION|ESOCKET|EDNS/.test(failure)?"connection":
+      /429|credits/.test(failure)?"quota":"service";
+    res.status(accepted?200:202).json({ok:true,delivery:accepted?"sent":"inbox",...(!accepted && {reason:categoryCode})});
   });
 }

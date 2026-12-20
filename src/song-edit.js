@@ -56,7 +56,7 @@ export function editPlan(rows,body) {
   for (const group of groups.values()) {
     const [ref,...rest]=group.updated;
     if (!ref) {
-      changes.push(["DELETE FROM links WHERE id=? AND song_id=?",[group.id,current.song_id]]);
+      changes.push(["UPDATE links SET archived_at=? WHERE id=? AND song_id=?",[new Date().toISOString(),group.id,current.song_id]]);
       continue;
     }
     const extras=rest.length || group.extras.length ? JSON.stringify({references:rest,urls:group.extras}) : null;

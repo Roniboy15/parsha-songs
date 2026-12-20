@@ -504,3 +504,13 @@ dialog:has(#wordEditor,#markReview) .modal-head{gap:8px;margin-bottom:12px}
   .modal-head h2{font-size:22px}
   .copyright{column-gap:6px}
 }
+
+.admin-fold{margin:20px 0;border-radius:15px;background:white;border:1px solid var(--line);padding:0 18px}
+.admin-fold summary{cursor:pointer;padding:15px 0;font-weight:650}
+.admin-fold small,.mail-status{display:block;font-size:13px;color:var(--muted)}
+.admin-fold>small{margin-bottom:14px}
+.archive-row,.inbox-item{border-top:1px solid var(--line);padding:15px 0;overflow-wrap:anywhere}
+.archive-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.admin-fold button{min-height:36px}
+.inbox-item p{white-space:pre-wrap;margin-block:10px}
+.mail-warning{color:#994921}

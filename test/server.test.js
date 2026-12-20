@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
-test("pending submissions, moderation and translated passages", { timeout: 15000 }, async t => {
+async function setup(t) {
   const folder = await mkdtemp(join(tmpdir(), "parasha-test-"));
   const token = randomUUID();
   // Isolate the test database, environment, and notification transport.
@@ -57,6 +57,11 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
     assert.ok(data.verses.every(v=>!!v.translation === (lang!=="he")));
   }
   assert.equal((await fetch(verseUrl+"fr")).status,400);
+  return {base,post,cookie,row,verseUrl,library,song};
+}
+
+test("admin highlights and restoring an archived song with multiple submissions", {timeout:15000}, async t=>{
+  const {base,post,cookie,row,verseUrl,library,song}=await setup(t);
   const markBody=async(language,ranges)=>{
     const {marks}=await (await fetch(verseUrl+language)).json();
     return {link:row.link_id,position:0,language,ranges,revision:marks[language].revision};
@@ -100,6 +105,39 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
   assert.deepEqual((await highlights("en")).he.ranges,suggestion.ranges);
   assert.equal((await publish(await markBody("he",[]))).status,200);
   assert.deepEqual((await highlights("he")).he.ranges,[]);
+  const live=await markBody("he",[[2,3]]);
+  assert.equal((await (await post("/api/marks",live,cookie)).json()).status,"approved");
+  assert.deepEqual(await markQueue(),[]);
+  assert.deepEqual((await highlights("de")).he.ranges,live.ranges);
+  assert.equal((await library()).isAdmin,false);
+  assert.equal((await (await fetch(base+"/api/library",{headers:{cookie}})).json()).isAdmin,true);
+  const total=async()=>Number((await (await fetch(base+"/api/total-songs")).json()).total);
+  const privateArchive=base+"/api/admin/archive";
+  const archive=async()=> (await fetch(privateArchive,{headers:{cookie}})).json();
+  const linkOnly={existing_link_id:row.link_id,song:{title:"Test",urls:["https://zingmusic.app/track/1234"]},references:[]};
+  const pendingUrl=await (await post("/api/links",linkOnly)).json();
+  const original=async()=>(await library()).songs.find(item=>item.song_id===song.song_id);
+  assert.deepEqual((await original()).urls,[]);
+  assert.equal((await post("/api/admin/links/"+pendingUrl.link_id+"/approve",{},cookie)).status,200);
+  assert.deepEqual((await original()).urls,linkOnly.song.urls);
+  assert.equal((await original()).references.length,1);
+  assert.equal(await total(),1);
+  const songUrl=base+"/api/songs/"+song.song_id;
+  assert.equal((await fetch(songUrl,{method:"DELETE"})).status,401);
+  assert.equal((await fetch(songUrl,{method:"DELETE",headers:{cookie}})).status,200);
+  assert.equal(await total(),0);
+  assert.equal((await fetch(verseUrl+"de")).status,404);
+  assert.equal((await library()).songs.some(s=>s.song_id===song.song_id),false);
+  assert.equal((await archive())[0].song_id,song.song_id);
+  assert.equal((await post("/api/admin/archive/songs/"+song.song_id+"/restore",{},cookie)).status,200);
+  assert.equal(await total(),1);
+  assert.deepEqual((await highlights("he")).he.ranges,live.ranges);
+  assert.deepEqual((await original()).urls,linkOnly.song.urls);
+  assert.deepEqual(await archive(),[]);
+});
+
+test("pending submissions, moderation and translated passages", { timeout: 15000 }, async t => {
+  const {base,post,cookie,row,verseUrl,library,song}=await setup(t);
   const payload={
     song:{title:"Local test",external_url:"https://open.spotify.com/track/3ET5BZ6WcxRZKL2HXUxPds",
       urls:["https://zingmusic.app/track/123","https://youtu.be/abcdefghijk"]},
@@ -142,6 +180,13 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
   assert.equal((await fetch(base+"/api/links/"+linkId,{method:"DELETE",headers:{cookie}})).status,200);
   assert.equal((await library()).songs.find(s=>s.song_id===published.song_id).references.length,1);
 
+  const privateArchive=base+"/api/admin/archive";
+  const archive=async()=> (await fetch(privateArchive,{headers:{cookie}})).json();
+  assert.equal((await fetch(privateArchive)).status,401);
+  assert.equal((await archive())[0].link_id,linkId);
+  assert.equal((await post("/api/admin/archive/links/"+linkId+"/restore",{})).status,401);
+  assert.equal((await post("/api/admin/archive/links/"+linkId+"/restore",{},cookie)).status,200);
+  assert.equal((await library()).songs.find(s=>s.song_id===published.song_id).references.length,4);
   const linkOnly={existing_link_id:row.link_id,song:{title:"Test",urls:["https://zingmusic.app/track/1234"]},references:[]};
   const pendingUrl=await (await post("/api/links",linkOnly)).json();
   const original=async()=>(await library()).songs.find(item=>item.song_id===song.song_id);

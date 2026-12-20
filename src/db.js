@@ -134,7 +134,7 @@ if (usePg) {
 
 // Additive migration for both fresh installs and the original Render database.
 for (const [table, columns] of Object.entries({
-  songs: ["singer","composer"], visits: ["country","device","entry"]
+  songs: ["singer","composer","archived_at"], links: ["archived_at"], visits: ["country","device","entry"]
 })) {
   for (const column of columns) {
     if (usePg) await pgPool.query('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' TEXT');
@@ -151,9 +151,19 @@ const reportSchema=`CREATE TABLE IF NOT EXISTS report_limits (
 if (usePg) await pgPool.query(reportSchema);
 else sqliteDb.exec(reportSchema);
 
-export async function reserveReport(ticket,sender,hash,now=Date.now()) {
+const inboxSchema=`CREATE TABLE IF NOT EXISTS report_inbox (
+  ticket TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, created_ms BIGINT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, due_ms BIGINT NOT NULL,
+  failure TEXT
+)`;
+if (usePg) await pgPool.query(inboxSchema);
+else sqliteDb.exec(inboxSchema);
+
+export async function reserveReport(ticket,sender,hash,now=Date.now(),mail) {
   const cutoff=now-86400000;
   const values=[ticket,sender,hash,now];
+  const save="INSERT INTO report_inbox(ticket,subject,body,created_ms,due_ms) VALUES ";
+  const message=mail && [ticket,mail.subject,mail.text,now,now];
   const decide=rows=>{
     if (rows.some(row=>row.ticket===ticket || row.fingerprint===hash)) return "duplicate";
     if (rows.length>=10 || rows.filter(row=>row.sender_hash===sender).length>=2) return "limited";
@@ -164,7 +174,10 @@ export async function reserveReport(ticket,sender,hash,now=Date.now()) {
   if (!usePg) return sqliteDb.transaction(()=>{
     sqliteDb.prepare("DELETE FROM report_limits WHERE created_ms<=?").run(cutoff);
     const decision=decide(sqliteDb.prepare(read).all());
-    if (decision==="send") sqliteDb.prepare(insert+"(?,?,?,?)").run(...values);
+    if (decision==="send") {
+      sqliteDb.prepare(insert+"(?,?,?,?)").run(...values);
+      if (message) sqliteDb.prepare(save+"(?,?,?,?,?)").run(...message);
+    }
     return decision;
   }).immediate();
   const client=await pgPool.connect();
@@ -174,7 +187,10 @@ export async function reserveReport(ticket,sender,hash,now=Date.now()) {
     await client.query("LOCK TABLE report_limits IN SHARE ROW EXCLUSIVE MODE");
     await client.query("DELETE FROM report_limits WHERE created_ms<=$1",[cutoff]);
     const decision=decide((await client.query(read)).rows);
-    if (decision==="send") await client.query(insert+"($1,$2,$3,$4)",values);
+    if (decision==="send") {
+      await client.query(insert+"($1,$2,$3,$4)",values);
+      if (message) await client.query(save+"($1,$2,$3,$4,$5)",message);
+    }
     await client.query("COMMIT");
     return decision;
   } catch (e) {
@@ -183,9 +199,40 @@ export async function reserveReport(ticket,sender,hash,now=Date.now()) {
   } finally { client.release(); }
 }
 
-export async function releaseReport(ticket) {
-  if (usePg) await pgPool.query("DELETE FROM report_limits WHERE ticket=$1",[ticket]);
-  else sqliteDb.prepare("DELETE FROM report_limits WHERE ticket=?").run(ticket);
+async function reportQuery(sql,args=[]) {
+  if (usePg) {
+    let n=0;
+    return (await pgPool.query(sql.replace(/\?/g,()=>"$"+(++n)),args)).rows;
+  }
+  const stmt=sqliteDb.prepare(sql);
+  if (stmt.reader) return stmt.all(...args);
+  stmt.run(...args);
+  return [];
+}
+
+export async function reportInbox(now) {
+  return reportQuery("SELECT ticket,subject,body,created_ms,state,failure FROM report_inbox WHERE created_ms>? ORDER BY created_ms DESC",
+    [now-30*86400000]);
+}
+
+export async function dueReports(now) {
+  await reportQuery("DELETE FROM report_inbox WHERE created_ms<=?",[now-30*86400000]);
+  return reportQuery("SELECT ticket FROM report_inbox WHERE state IN ('queued','sending') AND due_ms<=? ORDER BY due_ms LIMIT 5",[now]);
+}
+
+// Claim a job atomically even on multiple instances. An interrupted job can be
+// picked up again once its lease expires. Never resend an accepted message.
+export async function claimReport(ticket,now,manual) {
+  const where=manual ? "state IN ('queued','failed')" : "state IN ('queued','sending') AND due_ms<=?";
+  const [report]=await reportQuery(`UPDATE report_inbox SET state='sending',attempts=attempts+1,due_ms=?
+    WHERE ticket=? AND created_ms>? AND ${where} RETURNING subject,body,attempts`,
+    [now+120000,ticket,now-30*86400000,...(manual?[]:[now])]);
+  return report;
+}
+
+export function finishReport(ticket,attempt,state,failure,due) {
+  return reportQuery("UPDATE report_inbox SET state=?,failure=?,due_ms=? WHERE ticket=? AND attempts=? AND state='sending'",
+    [state,failure,due,ticket,attempt]);
 }
 
 // ---------- helper functions (same names for both backends) ----------
@@ -194,14 +241,14 @@ export async function releaseReport(ticket) {
 async function findSongByTitleVersion(title, version) {
   if (usePg) {
     const { rows } = await pgPool.query(
-      `SELECT * FROM songs WHERE title = $1 AND COALESCE(version,'') = COALESCE($2,'') LIMIT 1`,
+      `SELECT * FROM songs WHERE archived_at IS NULL AND title = $1 AND COALESCE(version,'') = COALESCE($2,'') LIMIT 1`,
       [title, version || null]
     );
     return rows[0] || null;
   } else {
     return sqliteDb
       .prepare(
-        "SELECT * FROM songs WHERE title = ? AND ifnull(version,'') = ifnull(?, '') LIMIT 1"
+        "SELECT * FROM songs WHERE archived_at IS NULL AND title = ? AND ifnull(version,'') = ifnull(?, '') LIMIT 1"
       )
       .get(title, version || null);
   }
@@ -211,14 +258,14 @@ async function findSongByTitleVersion(title, version) {
 async function findSongByTitleUrl(title, external_url) {
   if (usePg) {
     const { rows } = await pgPool.query(
-      `SELECT * FROM songs WHERE title = $1 AND COALESCE(external_url,'') = COALESCE($2,'') LIMIT 1`,
+      `SELECT * FROM songs WHERE archived_at IS NULL AND title = $1 AND COALESCE(external_url,'') = COALESCE($2,'') LIMIT 1`,
       [title, external_url || null]
     );
     return rows[0] || null;
   } else {
     return sqliteDb
       .prepare(
-        "SELECT * FROM songs WHERE title = ? AND ifnull(external_url,'') = ifnull(?, '') LIMIT 1"
+        "SELECT * FROM songs WHERE archived_at IS NULL AND title = ? AND ifnull(external_url,'') = ifnull(?, '') LIMIT 1"
       )
       .get(title, external_url || null);
   }
@@ -321,7 +368,7 @@ async function approveLinkByToken(token) {
            SET status = 'approved',
                approval_token = NULL,
                approved_at = COALESCE(approved_at, NOW())
-         WHERE approval_token = $1
+         WHERE approval_token = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
       SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
@@ -337,7 +384,7 @@ async function approveLinkByToken(token) {
           SET status = 'approved',
               approval_token = NULL,
               approved_at = COALESCE(approved_at, datetime('now'))
-        WHERE approval_token = ?
+        WHERE approval_token = ? AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
         RETURNING *`
     );
     const row = updateStmt.get(token);
@@ -357,7 +404,7 @@ async function approveLinkById(id) {
            SET status = 'approved',
                approval_token = NULL,
                approved_at = COALESCE(approved_at, NOW())
-         WHERE id = $1
+         WHERE id = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
       SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
@@ -373,7 +420,7 @@ async function approveLinkById(id) {
           SET status = 'approved',
               approval_token = NULL,
               approved_at = COALESCE(approved_at, datetime('now'))
-        WHERE id = ?`
+        WHERE id = ? AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)`
     );
     const info = update.run(id);
     if (!info.changes) return null;
@@ -398,7 +445,7 @@ async function rejectLinkById(id) {
            SET status = 'rejected',
                approval_token = NULL,
                approved_at = NULL
-         WHERE id = $1
+         WHERE id = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
       SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
@@ -414,7 +461,7 @@ async function rejectLinkById(id) {
           SET status = 'rejected',
               approval_token = NULL,
               approved_at = NULL
-        WHERE id = ?`
+        WHERE id = ? AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)`
     );
     const info = update.run(id);
     if (!info.changes) return null;
@@ -436,15 +483,15 @@ const sharedSong=`EXISTS(SELECT 1 FROM links AS other
 
 async function getPendingLinks() {
   const sql=`SELECT ${linkFields}, ${sharedSong}, l.status, l.added_at
-    FROM links l JOIN songs s ON l.song_id=s.id WHERE l.status='pending' ORDER BY l.added_at ASC`;
+    FROM links l JOIN songs s ON l.song_id=s.id WHERE l.status='pending' AND l.archived_at IS NULL AND s.archived_at IS NULL ORDER BY l.added_at ASC`;
   return usePg ? (await pgPool.query(sql)).rows : sqliteDb.prepare(sql).all();
 }
 
 export async function editSong(linkId,body) {
   const where=body.pending ? "l.id=? AND l.status='pending'" :
-    "l.status='approved' AND l.song_id=(SELECT song_id FROM links WHERE id=? AND status='approved')";
+    "l.status='approved' AND l.song_id=(SELECT song_id FROM links WHERE id=? AND status='approved' AND archived_at IS NULL)";
   const sql=`SELECT ${linkFields}, ${sharedSong} FROM links l JOIN songs s ON l.song_id=s.id
-    WHERE ${where} ORDER BY l.added_at DESC, l.id DESC`;
+    WHERE ${where} AND s.archived_at IS NULL AND l.archived_at IS NULL ORDER BY l.added_at DESC, l.id DESC`;
   if (!usePg) {
     return sqliteDb.transaction(()=>{
       const plan=editPlan(sqliteDb.prepare(sql).all(linkId),body);
@@ -477,53 +524,37 @@ export async function editSong(linkId,body) {
   }
 }
 
-// delete one link
-async function deleteLink(id) {
-  if (usePg) {
-    const { rowCount } = await pgPool.query(
-      `DELETE FROM links WHERE id = $1`,
-      [id]
-    );
-    return rowCount;
-  } else {
-    const info = sqliteDb.prepare(`DELETE FROM links WHERE id = ?`).run(id);
-    return info.changes;
-  }
-}
-
-// delete a song (and links, PG will cascade)
-async function deleteSong(id) {
-  if (usePg) {
-    // will cascade due to FK
-    const { rowCount } = await pgPool.query(
-      `DELETE FROM songs WHERE id = $1`,
-      [id]
-    );
-    return rowCount;
-  } else {
-    sqliteDb.prepare("DELETE FROM links WHERE song_id = ?").run(id);
-    const info = sqliteDb.prepare("DELETE FROM songs WHERE id = ?").run(id);
-    return info.changes;
-  }
-}
-
-// if your connection is `pool`:
+// Hiding a recording never changes approval state or removes its passages.
+// An individually hidden submission stays hidden when its parent is restored.
 const db = usePg ? pgPool : sqliteDb;
 export default db;
 
-// helper to get total distinct songs across links
+export async function setArchived(kind,id,hidden) {
+  const table=kind==="songs"?"songs":"links";
+  const scope=table==="links" ? " AND status='approved' AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)" : "";
+  const args=[hidden?new Date().toISOString():null,id];
+  const sql="UPDATE "+table+" SET archived_at="+(usePg?"$1":"?")+" WHERE id="+(usePg?"$2":"?")+
+    " AND archived_at IS "+(hidden?"NULL":"NOT NULL")+scope;
+  return usePg ? (await pgPool.query(sql,args)).rowCount : sqliteDb.prepare(sql).run(...args).changes;
+}
+
+export async function archivedItems() {
+  const sql=`SELECT s.id AS song_id, s.title, s.singer, s.composer, s.archived_at,
+      NULL AS link_id, NULL AS verse_ref, NULL AS parasha_id
+    FROM songs s WHERE s.archived_at IS NOT NULL
+    UNION ALL
+    SELECT s.id, s.title, s.singer, s.composer, l.archived_at, l.id, l.verse_ref, l.parasha_id
+    FROM links l JOIN songs s ON s.id=l.song_id
+    WHERE l.archived_at IS NOT NULL AND s.archived_at IS NULL AND l.status='approved'
+    ORDER BY archived_at DESC`;
+  return usePg ? (await pgPool.query(sql)).rows : sqliteDb.prepare(sql).all();
+}
+
+const visibleLinks="FROM links l JOIN songs s ON s.id=l.song_id WHERE l.status='approved' AND l.archived_at IS NULL AND s.archived_at IS NULL";
 export async function getTotalSongs() {
-  if (usePg) {
-    const { rows } = await pgPool.query(
-      `SELECT COUNT(DISTINCT song_id) as total FROM links WHERE status = 'approved'`
-    );
-    return rows[0]?.total || 0;
-  } else {
-    const row = sqliteDb
-      .prepare(`SELECT COUNT(DISTINCT song_id) as total FROM links WHERE status = 'approved'`)
-      .get();
-    return row?.total || 0;
-  }
+  const sql="SELECT COUNT(DISTINCT l.song_id) AS total "+visibleLinks;
+  const row=usePg ? (await pgPool.query(sql)).rows[0] : sqliteDb.prepare(sql).get();
+  return Number(row.total);
 }
 
 export async function recordVisit(id,country,device,entry) {
@@ -553,8 +584,6 @@ export {
   insertSong,
   updateSongExternalUrl,
   insertLink,
-  deleteLink,
-  deleteSong,
   approveLinkByToken,
   approveLinkById,
   rejectLinkById,
@@ -563,8 +592,7 @@ export {
 
 // Only approved links, never moderation tokens or contributor data.
 export async function publicLinks(id) {
-  const query = `SELECT ${linkFields}
-    FROM links l JOIN songs s ON s.id = l.song_id WHERE l.status = 'approved'`
+  const query = `SELECT ${linkFields} ${visibleLinks}`
     + (id ? ' AND l.id = ' + (usePg ? '$1' : '?') : '')
     + ' ORDER BY l.added_at DESC, l.id DESC';
   const params = id ? [id] : [];

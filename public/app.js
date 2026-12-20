@@ -122,7 +122,7 @@ function songCard(row, open = false, context = false) {
       <button class="toggle" data-action="toggle" aria-label="${t("verses")} · ${title}" aria-expanded="${open}" aria-controls="v${row.id}">${icon("down",21)}</button>
     </div>
     ${admin ? `<div class="admin-actions"><button class="link" data-action="edit">${t("edit")}</button>
-      <button class="danger" data-action="remove">${t("remove")}</button></div>` : ""}
+      <button class="danger" data-action="remove">${t("hide")}</button></div>` : ""}
     <div class="passage" id="v${row.id}" ${open?"":"hidden"}></div>
   </article>`;
 }
@@ -341,9 +341,9 @@ function reportProblem(note=false) {
     status.textContent="";
     const {category,songId,message,website}=fields;
     try {
-      await api("/api/reports",{category:category.value,songId:Number(songId.value)||null,
-        message:message.value.trim(),website:website.value,token},"POST",35000);
-      if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t("reportSent")}</p>
+      const result=await api("/api/reports",{category:category.value,songId:Number(songId.value)||null,
+        message:message.value.trim(),website:website.value,token},"POST",55000);
+      if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t(result.delivery==="inbox"?"reportReceived":"reportSent")}</p>
         <button class="primary" data-action="close">${t("close")}</button>`);
     } catch (error) {
       const key={400:"reportInvalid",409:"reportDuplicate",429:"reportLimit",403:"retry"}[error.status];
@@ -408,7 +408,7 @@ function addSong(existing, editing=false, pending=false) {
     <div id="entries"></div>
     <button type="button" class="link" id="newRef">${icon("plus",17)}${t("addVerse")}</button>
     <div class="message" role="alert"></div>
-    <div class="form-send"><button class="primary" type="submit">${icon(editing?"check":"plus",19)}${t(editing?"save":extending?"submitExtra":"submit")}</button></div>
+    <div class="form-send"><button class="primary" type="submit">${icon(editing?"check":"plus",19)}${t(editing?"save":admin?"publish":extending?"submitExtra":"submit")}</button></div>
     ${admin?"":`<small>${t("explain")}</small>`}
   </form>`);
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
@@ -592,12 +592,13 @@ function listRefs(refs) {
   }).join("<br>");
 }
 
+const nameOrBook=id=>lookup(id)?name(lookup(id)):otherBook(id)?book(otherBook(id).title_en):id;
 let pending=[],markQueue=[];
 async function refreshAdmin() {
-  const query=adminPage ? $("#query")?.value : "";
+  const query=$("#query")?.value;
   const limit=listLimit;
   await init();
-  if (adminPage && $("#query")) {
+  if (query!=null && $("#query")) {
     $("#query").value=query || "";
     listLimit=limit;
     results();
@@ -621,6 +622,11 @@ function updateMarkQueue() {
   }
 }
 
+function mailStatus(row) {
+  const label={sent:"mailSent",failed:"mailFailed",sending:"mailSending",queued:"mailQueued"}[row.state];
+  return `<span class="${row.state==="sent"?"":"mail-warning"}">${t(label)}${row.failure?" · "+esc(row.failure):""}</span>`;
+}
+
 async function showAdmin() {
   main.innerHTML = loading;
   admin = await api("/api/admin/verify").then(()=>true).catch(()=>false);
@@ -637,11 +643,23 @@ async function showAdmin() {
     };
     return;
   }
-  [pending,markQueue]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks")]);
+  const [songs,marks,archive,inbox]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks"),api("/api/admin/archive"),api("/api/admin/reports")]);
+  pending=songs;
+  markQueue=marks;
   main.innerHTML = `<div class="heading"><h2>${t("review")}</h2><button class="link" data-action="logout">${t("logout")}</button></div>
     <div class="admin-jump"><a class="link" href="#pending">${t("pending")} (${pending.length}) ${icon("down",15)}</a>
       ${markQueue.length?`<a class="link" href="#markQueue">${t("marks")} (${markQueue.length}) ${icon("down",15)}</a>`:""}
       <a class="link" href="#allSongs">${t("all")} (${library.songs.length}) ${icon("down",15)}</a></div>
+    <details class="admin-fold" id="inbox">
+      <summary>${t("inbox")} (${inbox.length})${inbox.some(r=>r.state!=="sent")?` · <span class="mail-warning">${t("mailPending")}</span>`:""}</summary>
+      <small>${t("reportStorage")}</small>
+      ${inbox.map(row=>`<section class="inbox-item">
+        <strong>${esc(new Date(Number(row.created_ms)).toLocaleString(lang))}</strong>
+        <p dir="auto">${esc(row.body)}</p>
+        <div class="mail-status">${mailStatus(row)}</div>
+        ${["failed","queued"].includes(row.state)?`<button class="link" data-action="retryReport" data-id="${esc(row.ticket)}">${t("retryMail")}</button>`:""}
+      </section>`).join("")}
+    </details>
     <section id="statistics"></section>
     <h3 id="pending">${t("pending")} (${pending.length})</h3>
     ${pending.map(s=>`<article class="review" data-id="${s.id}">
@@ -655,6 +673,14 @@ async function showAdmin() {
         <div><strong dir="auto">${esc(m.title)}</strong><div>${reference(m.source)} · ${languages[m.language]}</div></div>
         <button class="link" data-action="reviewMark" data-id="${m.id}">${t("reviewMarks")}</button>
       </article>`).join("")}`:""}
+    <details class="admin-fold" id="archive">
+      <summary>${t("archive")} (${archive.length})</summary>
+      ${archive.map(item=>`<div class="archive-row">
+        <div><strong dir="auto">${esc(item.title)}</strong>
+        <small>${esc(item.singer)} ${item.link_id ? t("submission")+" · "+[nameOrBook(item.parasha_id),item.verse_ref].filter(Boolean).map(esc).join(" · ") : t("wholeSong")}</small></div>
+        <button class="link" data-action="restore" data-kind="${item.link_id?"links":"songs"}" data-id="${esc(item.link_id || item.song_id)}">${t("restore")}</button>
+      </div>`).join("")}
+    </details>
     <h3 id="allSongs">${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
   showStatistics($("#statistics"),lang,t);
   $("#query").oninput = results;
@@ -678,6 +704,7 @@ async function render() {
 async function init() {
   try {
     library = await api("/api/library?loc="+loc);
+    admin=library.isAdmin===true;
     passageCache.clear();
     await render();
   } catch (err) {
@@ -726,8 +753,8 @@ document.addEventListener("click",async e=>{
         const song=findSong(article);
         const ref=song.references.find(r=>r.id===+el.dataset.link && r.position===+el.dataset.position);
         editMarks({el,title:song.song_title,citation:reference(ref.source),lang,admin,t,dialog,modal,
-          done:async()=>{
-            if (admin) {
+          done:async published=>{
+            if (published) {
               passageCache.clear();
               await loadVerse(el);
               if (markQueue.length) {
@@ -735,7 +762,7 @@ document.addEventListener("click",async e=>{
                 updateMarkQueue();
               }
             }
-            toast(t(admin?"saved":"marksSent"));
+            toast(t(published?"saved":"marksSent"));
           }});
         break;
       }
@@ -759,16 +786,37 @@ document.addEventListener("click",async e=>{
         await refreshAdmin(); break;
       case "remove": {
         const song=findSong(article);
-        modal(t("remove"),`<p>${t("removeGroup")}</p>${song.submissions.map(group=>
-          `<button class="remove-entry" data-action="removeEntry" data-link="${group.id}">${listRefs(group.references)}<br>${group.urls.map(url=>esc(platform(url).service || new URL(url).hostname)).join(" · ")}</button>`).join("")}`);
+        modal(t("hide"),`<p><strong dir="auto">${esc(song.song_title)}</strong></p>
+          <p>${t("hideNote")}</p>
+          <button class="primary" data-action="hideSong" data-id="${esc(song.song_id)}">${t("hideSong")}</button>
+          ${song.submissions.length>1?`<h4>${t("removeGroup")}</h4>${song.submissions.map(group=>
+            `<button class="remove-entry" data-action="removeEntry" data-id="${group.id}">${listRefs(group.references)}<br>${group.urls.map(url=>esc(platform(url).service || new URL(url).hostname)).join(" · ")}</button>`).join("")}`:""}`);
         break;
       }
-      case "removeEntry":
-        if (confirm(t("removeConfirm"))) {
-          await api("/api/links/"+btn.dataset.link,null,"DELETE");
-          dialog.close();
-          await refreshAdmin();
-        }
+      case "hideSong": case "removeEntry":
+        if (action==="removeEntry" && !confirm(t("removeConfirm"))) break;
+        btn.disabled=true;
+        await api("/api/"+(action==="hideSong"?"songs":"links")+"/"+btn.dataset.id,null,"DELETE");
+        dialog.close();
+        await refreshAdmin();
+        toast(t("hidden"));
+        break;
+      case "retryReport": {
+        btn.disabled=true;
+        const result=await api("/api/admin/reports/"+btn.dataset.id+"/retry",{},"POST",55000);
+        btn.closest("section").querySelector(".mail-status").innerHTML=mailStatus(result);
+        btn.hidden=result.state==="sent";
+        btn.disabled=false;
+        const warning=$("#inbox summary .mail-warning");
+        if (warning && !$("#inbox .mail-status .mail-warning")) warning.parentElement.textContent=t("inbox")+" ("+document.querySelectorAll(".inbox-item").length+")";
+        break;
+      }
+      case "restore":
+        btn.disabled=true;
+        await api(`/api/admin/archive/${btn.dataset.kind}/${btn.dataset.id}/restore`,{});
+        await refreshAdmin();
+        if ($("#archive")) $("#archive").open=true;
+        toast(t("restored"));
         break;
       case "logout": await api("/api/admin/logout",{}); location.replace("/"); break;
     }
@@ -796,5 +844,13 @@ document.addEventListener("change",event=>{
   }
 });
 document.addEventListener("error",e=>{ if(e.target.matches?.(".art img")) e.target.remove(); },true);
+// Another tab may have signed in or out while this page was in the background.
+window.addEventListener("focus",async()=>{
+  if (!library || dialog.open) return;
+  try {
+    const session=await api("/api/session");
+    if (session.isAdmin!==admin) await init();
+  } catch { /* The server still verifies every write. */ }
+});
 window.addEventListener("popstate",()=>{ dialog.close(); render(); });
 init();

@@ -91,16 +91,18 @@ export function editMarks({el,title,citation,lang,admin,t,dialog,modal,done}) {
   send.onclick=async()=>{
     send.disabled=true;
     send.setAttribute("aria-busy","true");
+    let published=admin;
     try {
       for (const language of codes.filter(changed)) {
         const payload={language,link:+el.dataset.link,position:+el.dataset.position,
           ranges:ranges[language],revision:result.marks[language].revision};
         const response=await api(admin?"/api/admin/marks":"/api/marks",payload,admin?"PUT":"POST");
-        if (response.status!==(admin?"approved":"pending")) throw new Error();
+        if (!["approved","pending"].includes(response.status)) throw new Error();
+        published=response.status==="approved";
         result.marks[language]={...result.marks[language],ranges:[...ranges[language]]};
       }
       if (root.isConnected && dialog.open) dialog.close();
-      await done();
+      await done(published);
     } catch(err) {
       send.disabled=false;
       find(".message").textContent=t(note(err));
