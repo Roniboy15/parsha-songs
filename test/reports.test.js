@@ -5,7 +5,18 @@ import {once} from "node:events";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {smtpOptions,smtpFailure} from "../src/smtp.js";
 import {installReports,reportMailer,reportRecipient} from "../src/reports.js";
+
+test("Brevo SMTP normalizes pasted keys and only reports safe diagnostic codes",()=>{
+  const env={SMTP_HOST:"smtp-relay.brevo.com ",SMTP_USER:" login@example.org ",SMTP_PASS:" key\n"};
+  const options=smtpOptions(env);
+  assert.equal(options.host,"smtp-relay.brevo.com");
+  assert.deepEqual(options.auth,{user:"login@example.org",pass:"key"});
+  assert.equal(smtpOptions({...env,SMTP_HOST:"other.example.org"}).auth.pass,env.SMTP_PASS);
+  for(const responseCode of [525,535]) assert.equal(smtpFailure({responseCode,code:"EAUTH",response:"private"}),"smtp-"+responseCode);
+  assert.equal(smtpFailure({code:"secret"}),"smtp-failed");
+});
 
 test("an unrelated notification address is never used for reports",()=>{
   const wrong={NOTIFY_EMAIL:"example@example.org",BREVO_API_KEY:"mock",NOTIFY_FROM:"test@example.org"};
@@ -51,6 +62,10 @@ test("reports require a valid form, enforce quotas and handle delivery failures"
   const headers={"x-test-admin":"yes"};
   const inbox=async()=> (await fetch(privateUrl,{headers})).json();
   assert.equal((await fetch(privateUrl)).status,401);
+  assert.equal((await fetch(privateUrl+"?overview=1")).status,401);
+  const overview=await (await fetch(privateUrl+"?overview=1",{headers})).json();
+  assert.deepEqual(overview.reports,await inbox());
+  assert.equal(overview.smtp,null);
   const [saved]=await inbox();
   assert.equal(saved.state,"failed");
   assert.ok(saved.body.includes(input.message));

@@ -643,7 +643,8 @@ async function showAdmin() {
     };
     return;
   }
-  const [songs,marks,archive,inbox]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks"),api("/api/admin/archive"),api("/api/admin/reports")]);
+  const [songs,marks,archive,mail]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks"),api("/api/admin/archive"),api("/api/admin/reports?overview=1")]);
+  const inbox=mail.reports || mail, smtp=mail.smtp;
   pending=songs;
   markQueue=marks;
   main.innerHTML = `<div class="heading"><h2>${t("review")}</h2><button class="link" data-action="logout">${t("logout")}</button></div>
@@ -653,6 +654,9 @@ async function showAdmin() {
     <details class="admin-fold" id="inbox">
       <summary>${t("inbox")} (${inbox.length})${inbox.some(r=>r.state!=="sent")?` · <span class="mail-warning">${t("mailPending")}</span>`:""}</summary>
       <small>${t("reportStorage")}</small>
+      ${smtp?`<small class="smtp-check">${t("smtpCheck")} · ${esc(smtp==="verified"?t("smtpOk"):smtp)}
+        ${["smtp-525","smtp-535","smtp-EAUTH"].includes(smtp)?`<br>${t(smtp==="smtp-525"?"smtpIp":"smtpAuth")}`:""}
+      </small>`:""}
       ${inbox.map(row=>`<section class="inbox-item">
         <strong>${esc(new Date(Number(row.created_ms)).toLocaleString(lang))}</strong>
         <p dir="auto">${esc(row.body)}</p>

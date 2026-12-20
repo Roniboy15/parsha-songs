@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import * as dbModule from "./db.js";
 import nodemailer from "nodemailer";
+import {smtpOptions,smtpFailure} from "./smtp.js";
 import {installReports, reportMailer} from "./reports.js";
 import { generalLimiter, writeLimiter, sensitiveLimiter, adminLimiter } from "./middlewares/rateLimit.js";
 import { validateBody, validateQuery } from "./middlewares/validate.js";
@@ -237,35 +238,26 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   res.json({ ok: true, link_id: newId, status: isAdmin ? "approved" : "pending" });
 });
 
-// create mail transporter if SMTP env provided
-let mailTransporter = null;
-if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-  mailTransporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    connectionTimeout:10000, greetingTimeout:10000, socketTimeout:15000,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === "1" || process.env.SMTP_SECURE === "true",
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
-  });
-
-  // verify and log result
+const smtp=smtpOptions();
+const mailTransporter=smtp ? nodemailer.createTransport(smtp) : null;
+let smtpStatus=mailTransporter?"checking":null;
+if (mailTransporter) {
   mailTransporter.verify()
     .then(() => {
+      smtpStatus="verified";
       console.log("SMTP transporter verified");
     })
     .catch((err) => {
-      console.error("SMTP transporter verify failed:", err && err.message ? err.message : err);
+      smtpStatus=smtpFailure(err);
+      console.error("SMTP transporter verify failed:",smtpStatus);
     });
 }
 
-installReports(app,dbModule,reportMailer(mailTransporter));
+installReports(app,dbModule,reportMailer(mailTransporter),Date.now,()=>smtpStatus);
 async function notifyNewLink(payload) {
   const webhook = process.env.NOTIFY_WEBHOOK;
-  const notifyEmail = process.env.NOTIFY_EMAIL;
-  const brevoApiKey = process.env.BREVO_API_KEY; // add this env var
+  const notifyEmail = process.env.NOTIFY_EMAIL?.trim();
+  const brevoApiKey = process.env.BREVO_API_KEY?.trim();
   let delivered = false;
 
   const buildLines = () =>

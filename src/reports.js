@@ -3,6 +3,7 @@ import {ipKeyGenerator,rateLimit} from "express-rate-limit";
 import {z} from "zod";
 import {requireAdmin} from "./middlewares/adminAuth.js";
 import {sensitiveLimiter} from "./middlewares/rateLimit.js";
+import {smtpFailure} from "./smtp.js";
 import {clientAddress} from "./visits.js";
 
 const sha=value=>createHash("sha256").update(value).digest("hex");
@@ -59,13 +60,13 @@ export function reportMailer(transport,env=process.env) {
       if (!info.accepted?.length) throw deliveryError("smtp-rejected");
     } catch(error) {
       if (error.deliveryCode) throw error;
-      const code=["EAUTH","EENVELOPE","ECONNECTION","ETIMEDOUT","ESOCKET","EDNS"].includes(error.code)?error.code:"failed";
-      throw deliveryError("smtp-"+code,code!=="EAUTH" && code!=="EENVELOPE");
+      const code=smtpFailure(error);
+      throw deliveryError(code,!["smtp-525","smtp-535","smtp-EAUTH","smtp-EENVELOPE"].includes(code));
     }
   };
 }
 
-export function installReports(app,db,send,clock=Date.now) {
+export function installReports(app,db,send,clock=Date.now,smtpStatus=()=>null) {
   async function deliver(ticket,manual=false) {
     const job=await db.claimReport(ticket,clock(),manual);
     if (!job) return null;
@@ -95,7 +96,8 @@ export function installReports(app,db,send,clock=Date.now) {
   timer.unref();
 
   app.get("/api/admin/reports",requireAdmin,async(req,res)=>{
-    res.set("Cache-Control","private, no-store").json(await db.reportInbox(clock()));
+    const reports=await db.reportInbox(clock());
+    res.set("Cache-Control","private, no-store").json(req.query.overview==="1"?{reports,smtp:smtpStatus()}:reports);
   });
   app.post("/api/admin/reports/:ticket/retry",requireAdmin,sensitiveLimiter,async(req,res)=>{
     if (!/^[a-f0-9]{64}$/.test(req.params.ticket)) return res.sendStatus(400);
@@ -138,7 +140,7 @@ export function installReports(app,db,send,clock=Date.now) {
     // The inbox write succeeded even when the mail service is unavailable.
     const accepted=result?.state==="sent";
     const failure=result?.failure || "";
-    const categoryCode=/401|403|EAUTH/.test(failure)?"authorization":
+    const categoryCode=/401|403|EAUTH|525|535/.test(failure)?"authorization":
       /network|ETIMEDOUT|ECONNECTION|ESOCKET|EDNS/.test(failure)?"connection":
       /429|credits/.test(failure)?"quota":"service";
     res.status(accepted?200:202).json({ok:true,delivery:accepted?"sent":"inbox",...(!accepted && {reason:categoryCode})});
