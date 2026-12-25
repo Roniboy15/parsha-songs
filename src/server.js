@@ -18,6 +18,7 @@ import { portions, currentReading, sourceFor, books, torahCounts } from "./readi
 import { catalogue, normalizeReferences, songsFor, songsInChapter, submission } from "./catalog.js";
 import { resolvePlatforms } from "./platforms.js";
 import { platform, uniqueUrls } from "../public/platforms.js";
+import {nameFields,nameVariants,sameName,searchableNames} from "../public/song-names.js";
 import { visitData } from "./visits.js";
 import {installMarks} from "./marks.js";
 import { spotifyCover } from "./media.js";
@@ -183,12 +184,18 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   const keys=new Set(urls.map(url=>platform(url).key));
   const matches=approved.filter(s=>s.urls.some(url=>{
     const info=platform(url);
-    return keys.has(info.key) && (info.track || info.service==="Zing" || s.song_title===cleanTitle);
+    return keys.has(info.key) && (info.track || info.service==="Zing" || sameName(s,song,"title"));
   }));
   if (matches.length>1 || (target && matches.length && matches[0]!==target)) {
     return res.status(409).json({error:"conflicting-songs"});
   }
-  const known=target || matches[0] || approved.find(s=>!primary && !s.song_url && s.song_title===cleanTitle && (s.singer||"")===(song.singer||"") && (s.composer||"")===(song.composer||""));
+  const known=target || matches[0] || approved.find(s=>!primary && !s.song_url &&
+    nameFields.every(field=>sameName(s,song,field)));
+  // A new reference can never change the names of a published song.
+  if (known && !target && nameFields.some(field=>song[field+"_alt"] &&
+      nameVariants(song,field).some(value=>!nameVariants(known,field).includes(value)))) {
+    return res.status(409).json({error:"existing-names"});
+  }
   const cleanUrl=known ? known.song_url : primary;
   const fresh=references.filter(entry=>!known?.references.some(r=>
     r.parasha_id===entry.parasha_id && r.target_kind===entry.target_kind &&
@@ -201,9 +208,10 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   const [first,...rest]=chosen;
   const extras=rest.length || extraUrls.length ? JSON.stringify({references:rest,urls:extraUrls}) : null;
   const candidate=known ? null : await findSongByTitleUrl(cleanTitle,cleanUrl);
-  const reuse=candidate && (candidate.singer||"")===(song.singer||"") && (candidate.composer||"")===(song.composer||"");
+  const reuse=candidate && ["singer","composer","title_alt","singer_alt","composer_alt"]
+    .every(k=>(candidate[k]||"")===(song[k]||""));
   const songId=known?.song_id || (reuse && candidate.id) || crypto.randomUUID();
-  if (!known && !reuse) await insertSong(songId,cleanTitle,null,cleanUrl,song.singer,song.composer);
+  if (!known && !reuse) await insertSong(songId,song,cleanUrl);
 
   const isAdmin = !!req.session?.isAdmin;
   const approvalToken = isAdmin ? null : crypto.randomBytes(24).toString("hex");
@@ -224,9 +232,9 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
     notifyNewLink({
       link_id: newId,
       ...first,
-      song_title: known?.song_title || cleanTitle,
-      singer: known?.singer || song.singer,
-      composer: known?.composer || song.composer,
+      song_title: nameVariants(known || song,"title").join(" / "),
+      singer: nameVariants(known || song,"singer").join(" / "),
+      composer: nameVariants(known || song,"composer").join(" / "),
       song_url: uniqueUrls([cleanUrl,...extraUrls]).join(" · "),
       verse_ref: chosen.map(r=>[r.parasha_id,r.target_kind,r.verse_ref].filter(Boolean).join(" ")).join(" · "),
       added_by: added_by || null,
@@ -502,7 +510,7 @@ app.get("/api/links/approve/:token", async (req, res) => {
 app.get("/api/search/songs", validateQuery(searchSongsQuerySchema), async (req, res) => {
   const { q } = res.locals.validatedQuery;
   try {
-    const rows = catalogue(await dbModule.publicLinks()).filter(s=>[s.song_title,s.singer,s.composer].some(v=>v?.toLowerCase().includes(q.toLowerCase()))).slice(0,30);
+    const rows = catalogue(await dbModule.publicLinks()).filter(s=>searchableNames(s).some(v=>v.toLowerCase().includes(q.toLowerCase()))).slice(0,30);
     res.json(rows);
   } catch (err) {
     console.error("search-songs failed:", err);

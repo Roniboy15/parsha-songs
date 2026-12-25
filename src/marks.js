@@ -115,7 +115,7 @@ export async function installMarks(app,db,usePg) {
     for (const r of rows) {
       const song=songs.get(r.song_id);
       const ref=song?.references.find(x=>x.source.ref && nameOf(x.source.ref)===r.citation);
-      if (ref) pending.push({id:r.id,title:song.song_title,link:ref.id,position:ref.position,source:ref.source,
+      if (ref) pending.push({id:r.id,title:song.song_title,title_alt:song.title_alt,link:ref.id,position:ref.position,source:ref.source,
         language:r.language,revision:r.revision,ranges:JSON.parse(r.selection)});
     }
     res.set("Cache-Control","private, no-store").json(pending);

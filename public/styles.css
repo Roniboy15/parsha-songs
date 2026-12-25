@@ -365,7 +365,17 @@ dialog:has(#submitSong){width:min(538px,calc(100% - 24px))}
 .byline bdi{color:#203e68;font-weight:550}
 .artists{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .artists label{min-width:0}
-.artist-field{position:relative;min-width:0}
+.name-field,.artist-field{position:relative;min-width:0}
+.name-field label{display:block}
+.add-name{display:flex;gap:4px;min-height:32px;font-size:13px;font-weight:550;color:var(--blue);text-align:start;scroll-margin-bottom:88px}
+.add-name:hover span{text-decoration:underline;text-underline-offset:3px}
+.other-name{margin-top:10px}
+.other-name label>span{display:block;padding-inline-end:32px;color:var(--muted);font-size:13px}
+.other-name .discard{position:absolute;inset-inline-end:-5px;top:-7px}
+@media(max-width:520px){
+  .artists{grid-template-columns:minmax(0,1fr)}
+  .add-name{min-height:36px}
+}
 .artist-field input[readonly]{background:#f1f5fa}
 .artist-menu{position:absolute;background:white;z-index:3;inset-inline:0;top:calc(100% + 4px);border:1px solid var(--line);border-radius:12px;box-shadow:0 7px 22px #10254a21;overflow:hidden}
 .artist-menu div{cursor:pointer;padding:10px 12px;overflow-wrap:anywhere;font-size:14px}

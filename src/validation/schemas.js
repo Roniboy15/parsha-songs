@@ -27,10 +27,14 @@ export const searchSongsQuerySchema = z.object({
 
 const musicUrl = z.string().trim().url().max(2048).refine(url=>!!platform(url));
 const credit=z.string().trim().max(160).optional().nullable();
+const title=z.string().trim().min(1).max(200).transform(s=>s.replace(/[<>]/g, "").trim()).pipe(z.string().min(1));
 const songSchema = z.object({
+  title,
+  title_alt: title.nullish(),
   singer: credit,
+  singer_alt: credit,
   composer: credit,
-  title: z.string().trim().min(1).max(200).transform(s=>s.replace(/[<>]/g, "").trim()).pipe(z.string().min(1)),
+  composer_alt: credit,
   version: z.string().trim().max(60).optional().nullable(),
   external_url: musicUrl.optional().nullable(),
   urls: z.array(musicUrl).max(8).optional()

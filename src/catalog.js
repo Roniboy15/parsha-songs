@@ -107,6 +107,7 @@ export function catalogue(rows) {
   }
   return [...songs.values()].map(song=>{
     const revision=createHash("sha256").update(JSON.stringify([song.song_title,song.singer,song.composer,song.song_url,
+      song.title_alt,song.singer_alt,song.composer_alt,
       song.submissions.map(s=>[s.id,s.urls,s.references.map(r=>[r.parasha_id,r.target_kind,r.target_id,r.verse_ref])])
     ])).digest("hex");
     if (song.references.some(r=>r.parasha_id!=="unassigned")) {

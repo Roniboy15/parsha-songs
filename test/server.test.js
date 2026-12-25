@@ -60,6 +60,60 @@ async function setup(t) {
   return {base,post,cookie,row,verseUrl,library,song};
 }
 
+test("bilingual metadata survives moderation, searching and editing without duplicate songs", {timeout:15000},async t=>{
+  const {base,post,cookie,library,song:legacy}=await setup(t);
+  const readPending=()=>fetch(base+"/api/admin/links/pending",{headers:{cookie}}).then(r=>r.json());
+  const edit=(row,song,pending=false,references=[])=>fetch(base+"/api/admin/links/"+row.id,{
+    method:"PUT",headers:{"Content-Type":"application/json",cookie},
+    body:JSON.stringify({song:{...song,urls:[]},revision:row.revision,pending,references})
+  });
+  const search=q=>fetch(base+"/api/search/songs?q="+encodeURIComponent(q)).then(r=>r.json());
+  const names={title:"תפילה",title_alt:"Prayer",singer:"Daniel",singer_alt:"דניאל",composer:"מרים",composer_alt:"Miriam"};
+  for (const [field,limit] of [["title_alt",200],["singer_alt",160],["composer_alt",160]]) {
+    assert.equal((await post("/api/links",{song:{...names,[field]:"a".repeat(limit+1)}})).status,400);
+  }
+  const queued=await (await post("/api/links",{song:names})).json();
+  assert.equal(queued.status,"pending");
+  assert.equal((await search("Prayer")).length,0);
+  const [pending]=await readPending();
+  assert.equal(pending.singer_alt,"דניאל");
+  const revised={...names,title_alt:"Tefillah"};
+  assert.equal((await edit(pending,revised,true)).status,200);
+  assert.equal((await edit(pending,names,true)).status,409);
+  assert.equal((await post("/api/admin/links/"+queued.link_id+"/approve",{},cookie)).status,200);
+  for (const value of Object.values(revised)) {
+    const found=await search(value);
+    assert.equal(found.length,1,value);
+    assert.equal(found[0].song_id,pending.song_id);
+  }
+  const reversed={title:"Tefillah",singer:"דניאל",composer:"Miriam"};
+  assert.equal((await post("/api/links",{song:reversed})).status,409);
+  const ref={parasha_id:"vayigash",target_kind:"parasha",verse_ref:"45:3"};
+  assert.equal((await post("/api/links",{song:reversed,references:[ref]})).status,200);
+  const [shared]=await readPending();
+  assert.equal(shared.song_id,pending.song_id);
+  assert.equal((await edit(shared,{...revised,composer_alt:"Other"},true,[ref])).status,409);
+  assert.equal((await search("Miriam"))[0].composer_alt,"Miriam");
+  assert.equal((await library()).songs.length,2);
+
+  const original={title:"Test",singer:"Singer",composer:"Writer"};
+  const both={...original,title_alt:"בדיקה",singer_alt:"זמר",composer_alt:"מלחין"};
+  const references=[{...ref,verse_ref:"45:3-4"}];
+  assert.equal((await edit(legacy,both,false,references)).status,200);
+  const readLegacy=async()=>(await library()).songs.find(s=>s.id===legacy.id);
+  const updated=await readLegacy();
+  assert.equal(updated.title_alt,"בדיקה");
+  assert.equal(updated.song_id,legacy.song_id);
+  assert.equal(updated.composer_alt,"מלחין");
+  assert.equal(updated.singer_alt,"זמר");
+  assert.equal((await edit(updated,original,false,references)).status,200);
+  assert.equal((await readLegacy()).singer_alt,"זמר");
+  assert.equal((await edit(await readLegacy(),{...both,singer_alt:null},false,references)).status,200);
+  assert.equal((await readLegacy()).singer_alt,null);
+  assert.equal((await readLegacy()).singer,"Singer");
+  assert.equal((await readLegacy()).title_alt,"בדיקה");
+});
+
 test("admin highlights and restoring an archived song with multiple submissions", {timeout:15000}, async t=>{
   const {base,post,cookie,row,verseUrl,library,song}=await setup(t);
   const markBody=async(language,ranges)=>{

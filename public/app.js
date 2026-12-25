@@ -1,5 +1,7 @@
 import {editMarks,reviewMarks,verseLines} from "./mark-editor.js";
 import { artistKey,setupArtists } from "./artists.js";
+import {displayName,nameVariants,searchableNames} from "./song-names.js";
+import {nameField,setupNames,readNames} from "./name-fields.js";
 import { showStatistics } from "./statistics.js";
 import { haftarahPortions, previewPortions, tanachReferences } from "./citations.js";
 import { platform, uniqueUrls, universalLink } from "./platforms.js";
@@ -17,6 +19,7 @@ let lang = supported(saved) ? saved : supported(browser) ? browser : "de";
 let loc = localStorage.getItem("cycle") === "israel" ? "israel" : "diaspora";
 let library, current, selected, page, admin = false, listLimit = 12;
 const t = (key, val) => translate(lang, key, val);
+const songName = (song,field="title") => displayName(song,field,lang);
 const name = p => lang === "he" ? p.name_he : p.name_en;
 const book = b => lang === "he" ? library.books[b] || b : lang === "de" ? germanBooks[b] || b : b;
 const lookup = id => library.portions.find(p => p.id === id);
@@ -96,17 +99,24 @@ function orderedRefs(row) {
   return [...row.references].sort((a,b)=>Number(isSelected(b))-Number(isSelected(a)));
 }
 
-function credits(row) {
-  if (artistKey(row.singer) && artistKey(row.singer)===artistKey(row.composer)) {
-    return `<div class="byline"><span>${t("bothRoles")} · <bdi>${esc(row.singer)}</bdi></span></div>`;
+function reviewNames(row,field) {
+  return nameVariants(row,field).map(value=>`<bdi>${esc(value)}</bdi>`).join(" / ");
+}
+
+function credits(row,review=false) {
+  const render=key=>review ? reviewNames(row,key) : `<bdi>${esc(songName(row,key))}</bdi>`;
+  const singer=songName(row,"singer"), composer=songName(row,"composer");
+  if (artistKey(singer) && artistKey(singer)===artistKey(composer) &&
+      (!review || render("singer")===render("composer"))) {
+    return `<div class="byline"><span>${t("bothRoles")} · ${render("singer")}</span></div>`;
   }
-  const parts=["singer","composer"].filter(k=>row[k]).map(k=>`<span>${t(k)} · <bdi>${esc(row[k])}</bdi></span>`);
+  const parts=["singer","composer"].filter(k=>songName(row,k)).map(k=>`<span>${t(k)} · ${render(k)}</span>`);
   return parts.length?`<div class="byline">${parts.join("")}</div>`:"";
 }
 
 function songCard(row, open = false, context = false) {
   const m = media(row.urls[0]);
-  const title = esc(row.song_title);
+  const title = esc(songName(row));
   const refs=orderedRefs(row);
   const subtitle=refs.map(r=>refLabel(r,context || !isSelected(r))).filter(Boolean);
   const lead=subtitle.slice(0,context?6:1);
@@ -182,7 +192,7 @@ function details() {
     ${rows.length ? rows.map((r,i)=>songCard(r, i===0, selected.length>1)).join("") + addButton(t("another"), "another") :
       `<div class="empty">${icon("music",31)}<h3>${t("noSongs")}</h3>${addButton(t("add"))}</div>`}
     ${more.length ? `<div class="heading explore"><h2>${t("discover")}</h2><a class="link" data-nav href="?view=search">${t("all")} ${icon("arrow",17)}</a></div>
-      <div class="suggestions">${more.map(s=>`<a class="suggestion" data-nav href="?p=${s.parasha_id}&song=${s.id}">${cover(media(s.song_url))}<div><b dir="auto">${esc(s.song_title)}</b><small>${name(lookup(s.parasha_id))}</small></div>${icon("right",16)}</a>`).join("")}</div>` : ""}`;
+      <div class="suggestions">${more.map(s=>`<a class="suggestion" data-nav href="?p=${s.parasha_id}&song=${s.id}">${cover(media(s.song_url))}<div><b dir="auto">${esc(songName(s))}</b><small>${name(lookup(s.parasha_id))}</small></div>${icon("right",16)}</a>`).join("")}</div>` : ""}`;
   const wanted = Number(params().get("song"));
   const linked = rows.find(s=>s.submissions.some(item=>item.id===wanted));
   const article = linked && $(`article[data-id="${linked.id}"]`);
@@ -223,7 +233,7 @@ function results() {
   const names = p => p ? [p.name_he,p.name_en,p.book_he,p.book_en,book(p.bookName),p.name_en.replaceAll("sh","sch").replaceAll("V","W")] : [];
   let html = "";
   if (page==="search") {
-    const rows = library.songs.filter(s => includes(s.song_title,s.singer,s.composer) || s.references.some(r=>includes(
+    const rows = library.songs.filter(s => includes(...searchableNames(s)) || s.references.some(r=>includes(
       r.hebrew,...names(lookup(r.parasha_id)),...r.haftIds.flatMap(id=>names(lookup(id))),r.verse_ref, r.source.book+" "+r.source.numbers,
       ...(r.source.book==="Psalms"?["Tehillim "+r.source.numbers,"Tehilim "+r.source.numbers]:[]),
       book(r.source.book)+" "+r.source.numbers,library.books[r.source.book]+" "+r.source.numbers)));
@@ -261,13 +271,13 @@ function platformAnchor(service, url, description="") {
 
 async function choosePlatform(row) {
   const universal=universalLink(row.urls);
-  const term=encodeURIComponent([row.song_title,row.singer].filter(Boolean).join(" "));
+  const term=encodeURIComponent([songName(row),songName(row,"singer")].filter(Boolean).join(" "));
   const searches=[
     ["Spotify","https://open.spotify.com/search/"+term],
     ["Apple Music","https://music.apple.com/us/search?term="+term],
     ["YouTube","https://www.youtube.com/results?search_query="+term]
   ];
-  modal(t("choose"),`<div class="now">${cover(media(row.urls[0]))}<strong dir="auto">${esc(row.song_title)}</strong></div>
+  modal(t("choose"),`<div class="now">${cover(media(row.urls[0]))}<strong dir="auto">${esc(songName(row))}</strong></div>
     <div id="platforms"></div>`);
   const slot=$("#platforms");
   function draw(found=[], searching=false) {
@@ -301,14 +311,14 @@ function about() {
 
 function reportProblem(note=false) {
   const categories=[["verse","reportVerse"],["link","reportLink"],["song","reportSong"],["site","reportSite"],["other","reportOther"]];
-  const songs=[...library.songs].sort((a,b)=>a.song_title.localeCompare(b.song_title,lang));
+  const songs=[...library.songs].sort((a,b)=>songName(a).localeCompare(songName(b),lang));
   modal(t("report"),`<form id="reportForm">
     <label>${t("reportCategory")}
       <select name="category">${categories.map(([id,key])=>`<option value="${id}">${t(key)}</option>`).join("")}</select>
     </label>
     <label>${t("reportWhich")} <small>(${t("optional")})</small>
       <select name="songId"><option value="">${t("reportNone")}</option>
-        ${songs.map(s=>`<option dir="auto" value="${s.id}" ${String(s.id)===params().get("song")?"selected":""}>${esc([s.song_title,s.singer].filter(Boolean).join(" · "))}</option>`).join("")}
+        ${songs.map(s=>`<option dir="auto" value="${s.id}" ${String(s.id)===params().get("song")?"selected":""}>${esc([songName(s),songName(s,"singer")].filter(Boolean).join(" · "))}</option>`).join("")}
       </select>
     </label>
     <label class="report-trap" aria-hidden="true">Website<input name="website" autocomplete="off" tabindex="-1"></label>
@@ -384,18 +394,16 @@ function addSong(existing, editing=false, pending=false) {
   const locked=editing && pending && existing.shared;
   const optional = `<small>(${t("optional")})</small>`;
   const initial=existing && orderedRefs(existing).find(r=>lookup(r.parasha_id) || otherBook(sourceId(r)));
-  const field=(id,max)=>`<label>${t(id)} ${id==="title"?"":optional}
-    <input name="${id}" maxlength="${max}" dir="auto" ${id==="title"?"required autofocus":""}
-      value="${esc(existing?.[id==="title"?"song_title":id])}" ${locked?"readonly":""}></label>`;
+  const field=id=>nameField(id,existing,locked,t);
   modal(t(editing?"edit":extending?"extra":"add"),`<form id="submitSong">
     ${extending ? `<div class="existing">
-      <strong dir="auto">${esc(existing.song_title)}</strong>
+      <strong dir="auto">${esc(songName(existing))}</strong>
       <small>${listRefs(orderedRefs(existing))}</small>
       <small>${existing.urls.map(u=>esc(platform(u).service || new URL(u).hostname)).join(" · ")}</small></div>` :
-      `${locked?`<small>${t("sharedNotice")}</small>`:""}${field("title",200)}
+      `${locked?`<small>${t("sharedNotice")}</small>`:""}${field("title")}
       <div class="artists">
-        <div class="artist-field">${field("singer",160)}</div>
-        <div class="artist-field">${field("composer",160)}</div>
+        ${field("singer")}
+        ${field("composer")}
         ${locked?"":`<label class="same-artist"><input type="checkbox" name="sameArtist">${t("sameArtist")}</label>`}
       </div>`}
     <div class="url-group">
@@ -413,7 +421,10 @@ function addSong(existing, editing=false, pending=false) {
   </form>`);
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
   const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
-  setupArtists(form,library.songs);
+  if (!extending) {
+    setupNames(form,t);
+    setupArtists(form,library.songs);
+  }
   let busy=false;
   const hasReference=g=>g.querySelector(".portion-pick").value || g.querySelector(".ref").value.trim() ||
     otherBook(g.querySelector(".book-pick").value);
@@ -529,8 +540,7 @@ function addSong(existing, editing=false, pending=false) {
   form.onsubmit=async e=>{
     e.preventDefault();
     if (busy) return;
-    const song={title:extending?existing.song_title:fields.title.value.trim(),
-      singer:fields.singer?.value.trim() || null, composer:fields.composer?.value.trim() || null,
+    const song={...(extending ? {title:existing.song_title} : readNames(form)),
       external_url:fields.url?.value.trim() || null,
       urls:[...form.querySelectorAll("#extraUrls input")].map(el=>el.value.trim()).filter(Boolean)};
     const active=[...entries.children].filter(hasReference);
@@ -569,7 +579,7 @@ function addSong(existing, editing=false, pending=false) {
         <button class="primary" data-action="close">${t("close")}</button>`);
       if (response.status==="approved") await refreshAdmin();
     } catch(err) {
-      const key={"invalid-reference":"invalidRef","duplicate":"duplicate","conflicting-songs":"conflict","too-many-references":"tooMany",
+      const key={"invalid-reference":"invalidRef","duplicate":"duplicate","existing-names":"existingNames","conflicting-songs":"conflict","too-many-references":"tooMany",
         "missing-song":"stale","stale-song":"stale","shared-song":"sharedNotice"}[err.message];
       const field=active[err.index]?.querySelector(".ref");
       const text=t(key || (err.status===429?"wait":err.status===400?"invalid":"error"));
@@ -667,21 +677,21 @@ async function showAdmin() {
     <section id="statistics"></section>
     <h3 id="pending">${t("pending")} (${pending.length})</h3>
     ${pending.map(s=>`<article class="review" data-id="${s.id}">
-      <strong dir="auto">${esc(s.song_title)}</strong>${credits(s)}<p>${listRefs(s.references)}</p>
+      <strong>${reviewNames(s,"title")}</strong>${credits(s,true)}<p>${listRefs(s.references)}</p>
       ${s.urls.map(u=>platformAnchor(null,u)).join("")}
       <div class="actions"><button class="primary" data-action="approve">${t("approve")}</button>
       <button class="link" data-action="editPending">${t("edit")}</button>
       <button class="danger" data-action="reject">${t("reject")}</button></div></article>`).join("")}
     ${markQueue.length?`<h3 id="markQueue">${t("marks")} (${markQueue.length})</h3>
       ${markQueue.map(m=>`<article class="review mark-row">
-        <div><strong dir="auto">${esc(m.title)}</strong><div>${reference(m.source)} · ${languages[m.language]}</div></div>
+        <div><strong dir="auto">${esc(songName(m))}</strong><div>${reference(m.source)} · ${languages[m.language]}</div></div>
         <button class="link" data-action="reviewMark" data-id="${m.id}">${t("reviewMarks")}</button>
       </article>`).join("")}`:""}
     <details class="admin-fold" id="archive">
       <summary>${t("archive")} (${archive.length})</summary>
       ${archive.map(item=>`<div class="archive-row">
-        <div><strong dir="auto">${esc(item.title)}</strong>
-        <small>${esc(item.singer)} ${item.link_id ? t("submission")+" · "+[nameOrBook(item.parasha_id),item.verse_ref].filter(Boolean).map(esc).join(" · ") : t("wholeSong")}</small></div>
+        <div><strong dir="auto">${esc(songName(item))}</strong>
+        <small>${esc(songName(item,"singer"))} ${item.link_id ? t("submission")+" · "+[nameOrBook(item.parasha_id),item.verse_ref].filter(Boolean).map(esc).join(" · ") : t("wholeSong")}</small></div>
         <button class="link" data-action="restore" data-kind="${item.link_id?"links":"songs"}" data-id="${esc(item.link_id || item.song_id)}">${t("restore")}</button>
       </div>`).join("")}
     </details>
@@ -756,7 +766,7 @@ document.addEventListener("click",async e=>{
         const el=btn.closest(".verse-text");
         const song=findSong(article);
         const ref=song.references.find(r=>r.id===+el.dataset.link && r.position===+el.dataset.position);
-        editMarks({el,title:song.song_title,citation:reference(ref.source),lang,admin,t,dialog,modal,
+        editMarks({el,title:songName(song),citation:reference(ref.source),lang,admin,t,dialog,modal,
           done:async published=>{
             if (published) {
               passageCache.clear();
@@ -772,7 +782,7 @@ document.addEventListener("click",async e=>{
       }
       case "reviewMark": {
         const item=markQueue.find(m=>m.id===btn.dataset.id);
-        await reviewMarks({item,t,dialog,modal,citation:reference(item.source),done:async approved=>{
+        await reviewMarks({item:{...item,title:songName(item)},t,dialog,modal,citation:reference(item.source),done:async approved=>{
           markQueue=markQueue.filter(m=>m.id!==item.id);
           updateMarkQueue();
           const verse=main.querySelector(`.verse-text[data-link="${item.link}"][data-position="${item.position}"]`);
@@ -790,7 +800,7 @@ document.addEventListener("click",async e=>{
         await refreshAdmin(); break;
       case "remove": {
         const song=findSong(article);
-        modal(t("hide"),`<p><strong dir="auto">${esc(song.song_title)}</strong></p>
+        modal(t("hide"),`<p><strong dir="auto">${esc(songName(song))}</strong></p>
           <p>${t("hideNote")}</p>
           <button class="primary" data-action="hideSong" data-id="${esc(song.song_id)}">${t("hideSong")}</button>
           ${song.submissions.length>1?`<h4>${t("removeGroup")}</h4>${song.submissions.map(group=>

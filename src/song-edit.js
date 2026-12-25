@@ -20,9 +20,13 @@ export function editPlan(rows,body) {
   const {title,singer,composer,external_url,urls}=body.song;
   const links=uniqueUrls([external_url,...urls]);
   const primary=body.pending && rows[0].shared && !external_url ? null : links.shift() || null;
-  const fields=[title,singer||null,composer||null,primary];
-  if (body.pending && rows[0].shared &&
-    fields.some((val,i)=>val!==[current.song_title,current.singer||null,current.composer||null,current.song_url||null][i])) {
+  // Older editors omit alternate spellings. Only explicit nulls remove them.
+  const alternatives=["title_alt","singer_alt","composer_alt"];
+  const fields=[title,singer||null,composer||null,primary,
+    ...alternatives.map(k=>(body.song[k]===undefined ? current[k] : body.song[k]) || null)];
+  const original=[current.song_title,current.singer||null,current.composer||null,current.song_url||null,
+    ...alternatives.map(k=>current[k] || null)];
+  if (body.pending && rows[0].shared && fields.some((val,i)=>val!==original[i])) {
     return {error:"shared-song"};
   }
   const groups=new Map(current.submissions.map(group=>[group.id,{...group,updated:[],extras:[]}]));
@@ -50,7 +54,7 @@ export function editPlan(rows,body) {
   }
   const changes=[];
   if (!body.pending || !rows[0].shared) changes.push([
-    "UPDATE songs SET title=?, singer=?, composer=?, external_url=? WHERE id=?",
+    "UPDATE songs SET title=?, singer=?, composer=?, external_url=?, title_alt=?, singer_alt=?, composer_alt=? WHERE id=?",
     [...fields,current.song_id]
   ]);
   for (const group of groups.values()) {

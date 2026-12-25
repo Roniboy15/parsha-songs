@@ -1,4 +1,5 @@
 import {escape as esc} from "./ui.js";
+import {nameVariants,writing} from "./song-names.js";
 
 // Aliases affect suggestions only. Never silently rewrite a credit.
 const artists=[
@@ -22,9 +23,14 @@ const fold=s=>artistKey(s).replaceAll("sch","sh").replaceAll("ph","f").replaceAl
 export function artistList(songs) {
   const list=new Map();
   for (const alias of artists) list.set(artistKey(alias[0]),{name:alias[0],alias});
-  for (const song of songs) for (const name of [song.singer,song.composer]) {
-    const key=artistKey(name);
-    if (key && name.length<=160) list.set(key,{name:name.trim(),alias:list.get(key)?.alias || [name]});
+  for (const song of songs) for (const role of ["singer","composer"]) {
+    const spellings=nameVariants(song,role);
+    for (const name of spellings) {
+      const key=artistKey(name);
+      if (!key || name.length>160) continue;
+      const alias=[...new Set([...(list.get(key)?.alias || []),...spellings])];
+      list.set(key,{name:name.trim(),alias});
+    }
   }
   return [...list.values()];
 }
@@ -64,32 +70,26 @@ export function artistMatches(list,value) {
       }
     }
     if (Number.isFinite(best)) {
-      const display=/[א-ת]/.test(value) && alias[1] && /[א-ת]/.test(alias[1]) ? alias[1] : name;
+      const display=writing(name)===writing(value) ? name : alias.find(v=>writing(v)===writing(value)) || name;
       if (artistKey(display)!==artistKey(value)) found.set(display,Math.min(best,found.get(display)??Infinity));
     }
   }
   return [...found.keys()].sort((a,b)=>found.get(a)-found.get(b)||a.localeCompare(b)).slice(0,5);
 }
 
+export function pairedArtists(list,value,lang) {
+  const key=artistKey(value);
+  const names=list.filter(({alias})=>alias.some(a=>artistKey(a)===key))
+    .map(({alias})=>alias.find(a=>writing(a)===lang)).filter(Boolean);
+  return [...new Set(names)].slice(0,5);
+}
+
 export function setupArtists(form,songs) {
   const list=artistList(songs);
-  const {singer,composer,sameArtist}=form.elements;
+  const {singer,composer,sameArtist,singer_alt,composer_alt}=form.elements;
   if (!sameArtist) return;
-  const sync=()=>{
-    composer.readOnly=sameArtist.checked;
-    if (sameArtist.checked) composer.value=singer.value;
-  };
-  let previous=composer.value;
-  sameArtist.checked=!!singer.value && singer.value===composer.value;
-  sameArtist.onchange=()=>{
-    if (sameArtist.checked) previous=composer.value;
-    else composer.value=previous;
-    sync();
-    if (sameArtist.checked && !singer.value) singer.focus();
-  };
-  singer.addEventListener("input",sync);
-  sync();
-  for(const input of [singer,composer]) {
+  for(const input of [singer,composer,singer_alt,composer_alt]) {
+    const primary=input===singer_alt ? singer : input===composer_alt ? composer : null;
     const menu=document.createElement("div");
     menu.className="artist-menu";
     menu.id=input.name+"-options";
@@ -109,7 +109,8 @@ export function setupArtists(form,songs) {
     const show=()=>{
       close();
       if (input.readOnly) return;
-      choices=artistMatches(list,input.value);
+      choices=primary && !input.value ? pairedArtists(list,primary.value,input.lang) : artistMatches(list,input.value);
+      if (primary) choices=choices.filter(v=>writing(v)===input.lang);
       if (!choices.length) return;
       menu.innerHTML=choices.map((s,i)=>'<div role="option" dir="auto" id="'+menu.id+i+'" data-index="'+i+'">'+esc(s)+'</div>').join("");
       menu.hidden=false;

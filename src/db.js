@@ -134,7 +134,7 @@ if (usePg) {
 
 // Additive migration for both fresh installs and the original Render database.
 for (const [table, columns] of Object.entries({
-  songs: ["singer","composer","archived_at"], links: ["archived_at"], visits: ["country","device","entry"]
+  songs: ["singer","composer","title_alt","singer_alt","composer_alt","archived_at"], links: ["archived_at"], visits: ["country","device","entry"]
 })) {
   for (const column of columns) {
     if (usePg) await pgPool.query('ALTER TABLE '+table+' ADD COLUMN IF NOT EXISTS '+column+' TEXT');
@@ -271,20 +271,15 @@ async function findSongByTitleUrl(title, external_url) {
   }
 }
 
+const songFields=`s.title AS song_title, s.singer, s.composer, s.title_alt, s.singer_alt, s.composer_alt, s.external_url AS song_url`;
+
 // insert song
-async function insertSong(id, title, version, external_url, singer=null, composer=null) {
-  if (usePg) {
-    await pgPool.query(
-      `INSERT INTO songs (id, title, version, external_url, singer, composer) VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, title, version || null, external_url || null, singer || null, composer || null]
-    );
-  } else {
-    sqliteDb
-      .prepare(
-        "INSERT INTO songs (id, title, version, external_url, singer, composer) VALUES (?, ?, ?, ?, ?, ?)"
-      )
-      .run(id, title, version || null, external_url || null, singer || null, composer || null);
-  }
+async function insertSong(id, song, url) {
+  const sql="INSERT INTO songs (id,title,external_url,singer,composer,title_alt,singer_alt,composer_alt)";
+  const params=[id,song.title,url || null,song.singer || null,song.composer || null,
+    song.title_alt || null,song.singer_alt || null,song.composer_alt || null];
+  if (usePg) await pgPool.query(sql+" VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",params);
+  else sqliteDb.prepare(sql+" VALUES (?,?,?,?,?,?,?,?)").run(...params);
 }
 
 // update song external_url (when we re-link an existing title/version with a new URL)
@@ -371,7 +366,7 @@ async function approveLinkByToken(token) {
          WHERE approval_token = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
+      SELECT u.*, ${songFields}
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -389,7 +384,7 @@ async function approveLinkByToken(token) {
     );
     const row = updateStmt.get(token);
     if (!row) return null;
-    const song = sqliteDb.prepare(`SELECT title AS song_title, external_url AS song_url FROM songs WHERE id = ?`).get(row.song_id);
+    const song = sqliteDb.prepare(`SELECT ${songFields} FROM songs s WHERE s.id = ?`).get(row.song_id);
     return { ...row, ...song };
   }
 }
@@ -407,7 +402,7 @@ async function approveLinkById(id) {
          WHERE id = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
+      SELECT u.*, ${songFields}
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -426,7 +421,7 @@ async function approveLinkById(id) {
     if (!info.changes) return null;
     return sqliteDb
       .prepare(
-        `SELECT l.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
+        `SELECT l.*, ${songFields}
            FROM links l
            JOIN songs s ON l.song_id = s.id
           WHERE l.id = ?`
@@ -448,7 +443,7 @@ async function rejectLinkById(id) {
          WHERE id = $1 AND status='pending' AND archived_at IS NULL AND song_id IN (SELECT id FROM songs WHERE archived_at IS NULL)
          RETURNING *
       )
-      SELECT u.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
+      SELECT u.*, ${songFields}
         FROM updated u
         JOIN songs s ON s.id = u.song_id
       `,
@@ -467,7 +462,7 @@ async function rejectLinkById(id) {
     if (!info.changes) return null;
     return sqliteDb
       .prepare(
-        `SELECT l.*, s.title AS song_title, s.singer, s.composer, s.external_url AS song_url
+        `SELECT l.*, ${songFields}
            FROM links l
            JOIN songs s ON l.song_id = s.id
           WHERE l.id = ?`
@@ -477,7 +472,7 @@ async function rejectLinkById(id) {
 }
 
 const linkFields=`l.id, l.song_id, l.extras, l.parasha_id, l.target_kind, l.target_id, l.verse_ref,
-  s.title AS song_title, s.singer, s.composer, s.external_url AS song_url`;
+  ${songFields}`;
 const sharedSong=`EXISTS(SELECT 1 FROM links AS other
   WHERE other.song_id=l.song_id AND other.id<>l.id AND other.status IN ('approved','pending')) AS shared`;
 
@@ -539,11 +534,11 @@ export async function setArchived(kind,id,hidden) {
 }
 
 export async function archivedItems() {
-  const sql=`SELECT s.id AS song_id, s.title, s.singer, s.composer, s.archived_at,
+  const sql=`SELECT s.id AS song_id, s.title, s.singer, s.composer, s.title_alt, s.singer_alt, s.composer_alt, s.archived_at,
       NULL AS link_id, NULL AS verse_ref, NULL AS parasha_id
     FROM songs s WHERE s.archived_at IS NOT NULL
     UNION ALL
-    SELECT s.id, s.title, s.singer, s.composer, l.archived_at, l.id, l.verse_ref, l.parasha_id
+    SELECT s.id, s.title, s.singer, s.composer, s.title_alt, s.singer_alt, s.composer_alt, l.archived_at, l.id, l.verse_ref, l.parasha_id
     FROM links l JOIN songs s ON s.id=l.song_id
     WHERE l.archived_at IS NOT NULL AND s.archived_at IS NULL AND l.status='approved'
     ORDER BY archived_at DESC`;
