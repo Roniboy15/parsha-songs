@@ -159,11 +159,26 @@ const inboxSchema=`CREATE TABLE IF NOT EXISTS report_inbox (
 if (usePg) await pgPool.query(inboxSchema);
 else sqliteDb.exec(inboxSchema);
 
+const managementSchema=`CREATE TABLE IF NOT EXISTS editors (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, credential TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS playlists (
+  portion TEXT PRIMARY KEY, spotify TEXT, apple TEXT, youtube TEXT
+)`;
+if (usePg) {
+  await pgPool.query(managementSchema);
+  await pgPool.query("ALTER TABLE report_inbox ADD COLUMN IF NOT EXISTS application TEXT");
+} else {
+  sqliteDb.exec(managementSchema);
+  if (!sqliteDb.pragma("table_info(report_inbox)").some(c=>c.name==="application"))
+    sqliteDb.exec("ALTER TABLE report_inbox ADD COLUMN application TEXT");
+}
+
 export async function reserveReport(ticket,sender,hash,now=Date.now(),mail) {
   const cutoff=now-86400000;
   const values=[ticket,sender,hash,now];
-  const save="INSERT INTO report_inbox(ticket,subject,body,created_ms,due_ms) VALUES ";
-  const message=mail && [ticket,mail.subject,mail.text,now,now];
+  const save="INSERT INTO report_inbox(ticket,subject,body,created_ms,due_ms,application) VALUES ";
+  const message=mail && [ticket,mail.subject,mail.text,now,now,mail.application ? JSON.stringify(mail.application) : null];
   const decide=rows=>{
     if (rows.some(row=>row.ticket===ticket || row.fingerprint===hash)) return "duplicate";
     if (rows.length>=10 || rows.filter(row=>row.sender_hash===sender).length>=2) return "limited";
@@ -176,7 +191,7 @@ export async function reserveReport(ticket,sender,hash,now=Date.now(),mail) {
     const decision=decide(sqliteDb.prepare(read).all());
     if (decision==="send") {
       sqliteDb.prepare(insert+"(?,?,?,?)").run(...values);
-      if (message) sqliteDb.prepare(save+"(?,?,?,?,?)").run(...message);
+      if (message) sqliteDb.prepare(save+"(?,?,?,?,?,?)").run(...message);
     }
     return decision;
   }).immediate();
@@ -189,7 +204,7 @@ export async function reserveReport(ticket,sender,hash,now=Date.now(),mail) {
     const decision=decide((await client.query(read)).rows);
     if (decision==="send") {
       await client.query(insert+"($1,$2,$3,$4)",values);
-      if (message) await client.query(save+"($1,$2,$3,$4,$5)",message);
+      if (message) await client.query(save+"($1,$2,$3,$4,$5,$6)",message);
     }
     await client.query("COMMIT");
     return decision;
@@ -199,7 +214,7 @@ export async function reserveReport(ticket,sender,hash,now=Date.now(),mail) {
   } finally { client.release(); }
 }
 
-async function reportQuery(sql,args=[]) {
+async function queryRows(sql,args=[]) {
   if (usePg) {
     let n=0;
     return (await pgPool.query(sql.replace(/\?/g,()=>"$"+(++n)),args)).rows;
@@ -211,28 +226,44 @@ async function reportQuery(sql,args=[]) {
 }
 
 export async function reportInbox(now) {
-  return reportQuery("SELECT ticket,subject,body,created_ms,state,failure FROM report_inbox WHERE created_ms>? ORDER BY created_ms DESC",
+  return queryRows("SELECT ticket,subject,body,created_ms,state,failure,application FROM report_inbox WHERE created_ms>? ORDER BY created_ms DESC",
     [now-30*86400000]);
 }
 
 export async function dueReports(now) {
-  await reportQuery("DELETE FROM report_inbox WHERE created_ms<=?",[now-30*86400000]);
-  return reportQuery("SELECT ticket FROM report_inbox WHERE state IN ('queued','sending') AND due_ms<=? ORDER BY due_ms LIMIT 5",[now]);
+  await queryRows("DELETE FROM report_inbox WHERE created_ms<=?",[now-30*86400000]);
+  return queryRows("SELECT ticket FROM report_inbox WHERE state IN ('queued','sending') AND due_ms<=? ORDER BY due_ms LIMIT 5",[now]);
 }
 
 // Claim a job atomically even on multiple instances. An interrupted job can be
 // picked up again once its lease expires. Never resend an accepted message.
 export async function claimReport(ticket,now,manual) {
   const where=manual ? "state IN ('queued','failed')" : "state IN ('queued','sending') AND due_ms<=?";
-  const [report]=await reportQuery(`UPDATE report_inbox SET state='sending',attempts=attempts+1,due_ms=?
+  const [report]=await queryRows(`UPDATE report_inbox SET state='sending',attempts=attempts+1,due_ms=?
     WHERE ticket=? AND created_ms>? AND ${where} RETURNING subject,body,attempts`,
     [now+120000,ticket,now-30*86400000,...(manual?[]:[now])]);
   return report;
 }
 
 export function finishReport(ticket,attempt,state,failure,due) {
-  return reportQuery("UPDATE report_inbox SET state=?,failure=?,due_ms=? WHERE ticket=? AND attempts=? AND state='sending'",
+  return queryRows("UPDATE report_inbox SET state=?,failure=?,due_ms=? WHERE ticket=? AND attempts=? AND state='sending'",
     [state,failure,due,ticket,attempt]);
+}
+
+export const listEditors=()=>queryRows("SELECT id,name,email FROM editors ORDER BY name");
+export const findEditor=async id=>(await queryRows("SELECT id,name,email FROM editors WHERE id=?",[id]))[0];
+export const editorByCredential=async hash=>(await queryRows("SELECT id FROM editors WHERE credential=?",[hash]))[0];
+export const addEditor=async(id,name,email,hash)=>(await queryRows(
+  "INSERT INTO editors(id,name,email,credential) VALUES (?,?,?,?) ON CONFLICT(email) DO NOTHING RETURNING id",
+  [id,name,email,hash]))[0];
+export const revokeEditor=async id=>(await queryRows("DELETE FROM editors WHERE id=? RETURNING id",[id]))[0];
+
+export const listPlaylists=()=>queryRows("SELECT portion,spotify,apple,youtube FROM playlists");
+export function savePlaylists(id,{spotify,apple,youtube}) {
+  if (!spotify && !apple && !youtube) return queryRows("DELETE FROM playlists WHERE portion=?",[id]);
+  return queryRows(`INSERT INTO playlists(portion,spotify,apple,youtube) VALUES (?,?,?,?)
+    ON CONFLICT(portion) DO UPDATE SET spotify=excluded.spotify,apple=excluded.apple,youtube=excluded.youtube`,
+    [id,spotify,apple,youtube]);
 }
 
 // ---------- helper functions (same names for both backends) ----------
@@ -273,13 +304,45 @@ async function findSongByTitleUrl(title, external_url) {
 
 const songFields=`s.title AS song_title, s.singer, s.composer, s.title_alt, s.singer_alt, s.composer_alt, s.external_url AS song_url`;
 
-// insert song
-async function insertSong(id, song, url) {
-  const sql="INSERT INTO songs (id,title,external_url,singer,composer,title_alt,singer_alt,composer_alt)";
-  const params=[id,song.title,url || null,song.singer || null,song.composer || null,
-    song.title_alt || null,song.singer_alt || null,song.composer_alt || null];
-  if (usePg) await pgPool.query(sql+" VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",params);
-  else sqliteDb.prepare(sql+" VALUES (?,?,?,?,?,?,?,?)").run(...params);
+// Queue the owner's notification in the same transaction as the editor's change.
+function noticeStatement({ticket,subject,text,now}) {
+  return ["INSERT INTO report_inbox(ticket,subject,body,created_ms,due_ms) VALUES (?,?,?,?,?)",
+    [ticket,subject,text,now,now]];
+}
+
+async function batch(statements) {
+  if (!usePg) return sqliteDb.transaction(()=>{
+    let result;
+    for (const [sql,args] of statements) {
+      const statement=sqliteDb.prepare(sql);
+      result=statement.reader ? statement.get(...args) : statement.run(...args);
+    }
+    return result;
+  }).immediate();
+  const client=await pgPool.connect();
+  try {
+    await client.query("BEGIN");
+    let result;
+    for (const [sql,args] of statements) {
+      let i=0;
+      result=(await client.query(sql.replace(/\?/g,()=>"$"+(++i)),args)).rows[0];
+    }
+    await client.query("COMMIT");
+    return result;
+  } catch(error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {client.release();}
+}
+
+function songStatement(id,song,url) {
+  return ["INSERT INTO songs (id,title,external_url,singer,composer,title_alt,singer_alt,composer_alt) VALUES (?,?,?,?,?,?,?,?)",
+    [id,song.title,url || null,song.singer || null,song.composer || null,
+      song.title_alt || null,song.singer_alt || null,song.composer_alt || null]];
+}
+
+async function insertSong(id,song,url) {
+  await batch([songStatement(id,song,url)]);
 }
 
 // update song external_url (when we re-link an existing title/version with a new URL)
@@ -296,60 +359,29 @@ async function updateSongExternalUrl(id, external_url) {
   }
 }
 
-// insert link
-async function insertLink({
-  parasha_id,
-  target_kind,
-  target_id,
-  song_id,
-  verse_ref,
-  added_by,
-  status = "pending",
-  approval_token = null,
-  approved_at = null,
-  extras = null,
-}) {
-  if (usePg) {
-    const { rows } = await pgPool.query(
-      `INSERT INTO links
-        (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at, extras)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id`,
-      [
-        parasha_id,
-        target_kind,
-        target_id || null,
-        song_id,
-        verse_ref || null,
-        added_by || null,
-        status,
-        approval_token || null,
-        approved_at || null,
-        extras,
-      ]
-    );
-    return rows[0].id;
-  } else {
-    const info = sqliteDb
-      .prepare(
-        `INSERT INTO links
-          (parasha_id, target_kind, target_id, song_id, verse_ref, added_by, status, approval_token, approved_at, extras)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        parasha_id,
-        target_kind,
-        target_id || null,
-        song_id,
-        verse_ref || null,
-        added_by || null,
-        status,
-        approval_token || null,
-        approved_at || null,
-        extras
-      );
-    return info.lastInsertRowid;
+async function insertLink(link,newSong,notice) {
+  const statements=[];
+  if (newSong) statements.push(songStatement(link.song_id,newSong,newSong.external_url));
+  if (notice) statements.push(noticeStatement(notice));
+  statements.push([`INSERT INTO links
+    (parasha_id,target_kind,target_id,song_id,verse_ref,added_by,status,approval_token,approved_at,extras)
+    VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+    [link.parasha_id,link.target_kind,link.target_id || null,link.song_id,link.verse_ref || null,
+      link.added_by || null,link.status || "pending",link.approval_token || null,link.approved_at || null,link.extras || null]]);
+  return (await batch(statements)).id;
+}
+
+// Explicit child deletion also supports older SQLite installations without FK cascades.
+// Check the archive timestamp so a restored or re-archived song cannot be deleted by a stale tab.
+export async function purgeArchivedSong(id,stamp) {
+  const match="SELECT id FROM songs WHERE id=? AND archived_at=?";
+  const args=[id,stamp];
+  const statements=usePg ? [[match+" FOR UPDATE",args]] : [];
+  for (const table of ["verse_marks","links"]) {
+    statements.push(["DELETE FROM "+table+" WHERE song_id IN ("+match+")",args]);
   }
+  statements.push(["DELETE FROM songs WHERE id=? AND archived_at=? RETURNING id",args]);
+  return !!(await batch(statements));
 }
 
 // Approve a link by approval token (used from email confirmation)
@@ -482,7 +514,7 @@ async function getPendingLinks() {
   return usePg ? (await pgPool.query(sql)).rows : sqliteDb.prepare(sql).all();
 }
 
-export async function editSong(linkId,body) {
+export async function editSong(linkId,body,notice) {
   const where=body.pending ? "l.id=? AND l.status='pending'" :
     "l.status='approved' AND l.song_id=(SELECT song_id FROM links WHERE id=? AND status='approved' AND archived_at IS NULL)";
   const sql=`SELECT ${linkFields}, ${sharedSong} FROM links l JOIN songs s ON l.song_id=s.id
@@ -491,6 +523,7 @@ export async function editSong(linkId,body) {
     return sqliteDb.transaction(()=>{
       const plan=editPlan(sqliteDb.prepare(sql).all(linkId),body);
       if (plan.error) return plan;
+      if (notice) plan.changes.push(noticeStatement(notice));
       for (const [statement,params] of plan.changes) sqliteDb.prepare(statement).run(...params);
       return {ok:true};
     }).immediate();
@@ -508,6 +541,7 @@ export async function editSong(linkId,body) {
       await client.query("ROLLBACK");
       return plan;
     }
+    if (notice) plan.changes.push(noticeStatement(notice));
     for (const args of plan.changes) await query(...args);
     await client.query("COMMIT");
     return {ok:true};

@@ -1,4 +1,5 @@
 import {escape as esc} from "./ui.js";
+import directory from "./artist-directory.js";
 import {nameVariants,writing} from "./song-names.js";
 
 // Aliases affect suggestions only. Never silently rewrite a credit.
@@ -22,14 +23,20 @@ export const artistKey=s=>(s||"").normalize("NFD").toLowerCase().replace(/[^\p{L
 const fold=s=>artistKey(s).replaceAll("sch","sh").replaceAll("ph","f").replaceAll("w","v");
 export function artistList(songs) {
   const list=new Map();
-  for (const alias of artists) list.set(artistKey(alias[0]),{name:alias[0],alias});
+  for (const alias of artists) list.set(artistKey(alias[0]),{name:alias[0],alias,priority:1});
+  const known=new Map(artists.flatMap(alias=>alias.map(value=>[artistKey(value),artistKey(alias[0])])));
+  for (const [, ...names] of directory) {
+    const key=names.map(v=>known.get(artistKey(v))).find(Boolean) || artistKey(names[0]);
+    const entry=list.get(key);
+    list.set(key,{name:entry?.name || names[0],priority:entry?.priority ?? 2,alias:[...new Set([...(entry?.alias || []),...names])]});
+  }
   for (const song of songs) for (const role of ["singer","composer"]) {
     const spellings=nameVariants(song,role);
     for (const name of spellings) {
       const key=artistKey(name);
       if (!key || name.length>160) continue;
       const alias=[...new Set([...(list.get(key)?.alias || []),...spellings])];
-      list.set(key,{name:name.trim(),alias});
+      list.set(key,{name:name.trim(),alias,priority:0});
     }
   }
   return [...list.values()];
@@ -58,7 +65,7 @@ export function artistMatches(list,value) {
   if (!q) return [];
   const limit=q.length<3?0:q.length<7?1:2;
   const found=new Map();
-  for(const {name,alias} of list) {
+  for(const {name,alias,priority=2} of list) {
     let best=Infinity;
     for(const raw of new Set([name,...alias])) {
       for(const part of [raw,...raw.split(/\s+/)]) {
@@ -71,7 +78,7 @@ export function artistMatches(list,value) {
     }
     if (Number.isFinite(best)) {
       const display=writing(name)===writing(value) ? name : alias.find(v=>writing(v)===writing(value)) || name;
-      if (artistKey(display)!==artistKey(value)) found.set(display,Math.min(best,found.get(display)??Infinity));
+      if (artistKey(display)!==artistKey(value)) found.set(display,Math.min(best*3+priority,found.get(display)??Infinity));
     }
   }
   return [...found.keys()].sort((a,b)=>found.get(a)-found.get(b)||a.localeCompare(b)).slice(0,5);

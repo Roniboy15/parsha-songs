@@ -339,3 +339,103 @@ test("pending submissions, moderation and translated passages", { timeout: 15000
   assert.equal((await post("/api/admin/logout",{},cookie)).status,200);
   assert.equal((await fetch(base+"/api/stats",{headers:{cookie}})).status,401);
 });
+
+test("editors publish with durable owner notices, limited permissions and revocable remembered sessions",async t=>{
+  const {base,post,cookie,song,library}=await setup(t);
+  const request=(path,method="GET",body,session=cookie)=>fetch(base+path,{
+    method,redirect:"manual",headers:{"Content-Type":"application/json",cookie:session},body:JSON.stringify(body)
+  });
+  const profile={name:"Test Editor",email:"editor@example.org"};
+  const accounts="/api/admin/editors";
+  assert.equal((await post(accounts,profile)).status,401);
+  const issued=await post(accounts,profile,cookie);
+  assert.equal(issued.status,201);
+  assert.match(issued.headers.get("cache-control"),/no-store/);
+  const {id,password}=await issued.json();
+  assert.ok(password.length>=30);
+  assert.deepEqual(await (await request(accounts)).json(),[{id,...profile}]);
+  assert.equal((await post(accounts,profile,cookie)).status,409);
+  assert.equal((await post("/api/admin/login",{token:"incorrect"})).status,401);
+  const login=await post("/api/admin/login",{token:password});
+  assert.equal(login.status,200);
+  const header=login.headers.get("set-cookie");
+  assert.match(header,/HttpOnly/);
+  const until=new Date(header.match(/Expires=([^;]+)/)[1]);
+  assert.ok(until-Date.now()>29*86400000);
+  const editor=header.split(";")[0];
+  const asEditor=(path,method,body)=>request(path,method,body,editor);
+  assert.equal((await request("/")).headers.get("location"),"/admin");
+  assert.equal((await asEditor("/")).headers.get("location"),"/admin");
+  assert.equal((await asEditor("/?p=bereshit")).status,200);
+  assert.equal((await request("/","GET",undefined,"")).status,200);
+  const flags=await (await asEditor("/api/session")).json();
+  assert.deepEqual(flags,{isAdmin:false,isEditor:true});
+  for(const path of [accounts,"/api/admin/links/pending","/api/admin/archive","/api/admin/marks","/api/admin/reports","/api/stats"]) {
+    assert.equal((await asEditor(path)).status,403,path);
+  }
+  for(const [path,verb] of [[accounts,"POST"],[accounts+"/"+id,"DELETE"],["/api/songs/"+song.song_id,"DELETE"],
+    ["/api/admin/links/"+song.id+"/approve","POST"],["/api/admin/links/"+song.id+"/reject","POST"],
+    ["/api/admin/playlists/bereshit","PUT"],["/api/admin/archive/songs/"+song.song_id,"DELETE"]]) {
+    assert.equal((await asEditor(path,verb,profile)).status,403,path);
+  }
+  const submitted=await (await post("/api/links",{song:{title:"Editor's song",title_alt:"שיר"}},editor)).json();
+  assert.equal(submitted.status,"approved");
+  const added=(await library()).songs.find(s=>s.id===submitted.link_id);
+  const revise={song:{title:"Improved title",title_alt:"שיר",urls:[]},pending:false,references:[],revision:added.revision};
+  const path="/api/admin/links/"+added.id;
+  assert.equal((await asEditor(path,"PUT",{...revise,pending:true})).status,403);
+  assert.equal((await asEditor(path,"PUT",revise)).status,200);
+  assert.equal((await asEditor(path,"PUT",revise)).status,409);
+  const notices=await (await request("/api/admin/reports")).json();
+  assert.equal(notices.length,2);
+  assert.ok(notices.every(n=>n.body.includes(profile.email) && !n.body.includes(password)));
+  assert.ok(notices.some(n=>n.body.includes("Improved title") && n.body.includes("Editor's song")));
+  assert.equal((await request(accounts+"/"+id,"DELETE")).status,200);
+  assert.equal((await asEditor("/api/admin/verify")).status,401);
+  assert.equal((await asEditor(path,"PUT",revise)).status,401);
+  assert.equal((await post("/api/admin/login",{token:password})).status,401);
+  assert.equal((await asEditor("/")).status,200);
+  assert.equal((await library()).songs.length,2);
+});
+
+test("permanent deletion requires the current archive entry and removes the entire song",async t=>{
+  const {base,post,cookie,song,library}=await setup(t);
+  const remove=(path,body)=>fetch(base+path,{method:"DELETE",headers:{cookie,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const path="/api/admin/archive/songs/"+song.song_id;
+  const archive=()=>fetch(base+"/api/admin/archive",{headers:{cookie}}).then(r=>r.json());
+  assert.equal((await remove(path,{archived_at:"unknown"})).status,409);
+  assert.equal((await remove("/api/songs/"+song.song_id)).status,200);
+  const [archived]=await archive();
+  assert.equal((await remove(path,{archived_at:"wrong"})).status,409);
+  const stamp={archived_at:archived.archived_at};
+  assert.equal((await post(path+"/restore",{},cookie)).status,200);
+  assert.equal((await remove(path,stamp)).status,409);
+  assert.equal((await library()).songs.length,1);
+  await remove("/api/songs/"+song.song_id);
+  const [latest]=await archive();
+  assert.equal((await remove(path,{archived_at:latest.archived_at})).status,200);
+  assert.equal((await post(path+"/restore",{},cookie)).status,404);
+  assert.deepEqual(await archive(),[]);
+  assert.deepEqual((await library()).songs,[]);
+  const replacement=await (await post("/api/links",{song:{title:song.song_title}},cookie)).json();
+  assert.equal(replacement.status,"approved");
+  assert.notEqual((await library()).songs[0].song_id,song.song_id);
+});
+
+test("owner can publish and clear validated shared playlists",async t=>{
+  const {base,cookie,library}=await setup(t);
+  const save=(data,portion="bereshit")=>fetch(base+"/api/admin/playlists/"+portion,{
+    method:"PUT",headers:{cookie,"Content-Type":"application/json"},body:JSON.stringify(data)
+  });
+  const spotify="https://open.spotify.com/playlist/abcdefghijklmnopqrstuv";
+  const apple="https://music.apple.com/us/playlist/example/pl.u-example";
+  const youtube="https://www.youtube.com/playlist?list=PLabcdefghijklmnop";
+  assert.equal((await save({spotify},"example")).status,404);
+  for (const invalid of [spotify.replace("playlist","track"),spotify.replace(".com",".com.example.org"),apple,"javascript:void(0)"]) {
+    assert.equal((await save({spotify:invalid})).status,400);
+  }
+  assert.equal((await save({spotify:spotify+"?si=test",apple,youtube})).status,200);
+  assert.deepEqual((await library()).playlists,[{portion:"bereshit",spotify,apple,youtube}]);
+  assert.equal((await save({spotify:"",apple:null,youtube:null})).status,200);
+  assert.deepEqual((await library()).playlists,[]);
+});

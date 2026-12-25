@@ -70,7 +70,7 @@ function setupPair(form,field,t) {
   };
 }
 
-export function setupNames(form,t) {
+export function setupNames(form,t,savedSameArtist) {
   const {singer,sameArtist}=form.elements;
   const pairs=Object.fromEntries(nameFields.map(key=>[key,setupPair(form,key,t)]));
   if (!sameArtist) return;
@@ -78,7 +78,7 @@ export function setupNames(form,t) {
   const sync=()=>{
     if (sameArtist.checked) pairs.composer.set(pairs.singer.read(),true);
   };
-  sameArtist.checked=!!singer.value && singer.value===previous.primary && form.elements.singer_alt.value===previous.alt;
+  sameArtist.checked=savedSameArtist ?? (!!singer.value && singer.value===previous.primary && form.elements.singer_alt.value===previous.alt);
   sameArtist.onchange=()=>{
     if (sameArtist.checked) {
       previous=pairs.composer.read();

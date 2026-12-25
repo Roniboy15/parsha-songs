@@ -4,6 +4,7 @@ import {z} from "zod";
 import {requireAdmin} from "./middlewares/adminAuth.js";
 import {sensitiveLimiter} from "./middlewares/rateLimit.js";
 import {smtpFailure} from "./smtp.js";
+import {applicant} from "./management.js";
 import {clientAddress} from "./visits.js";
 
 const sha=value=>createHash("sha256").update(value).digest("hex");
@@ -16,7 +17,7 @@ export function reportRecipient(env) {
 }
 
 const categories={verse:"Vers oder Zuordnung",link:"Musiklink",song:"Liedangaben",site:"Website",other:"Sonstiges"};
-const schema=z.object({
+const contact=z.object({
   category:z.enum(Object.keys(categories)),
   songId:z.number().int().positive().max(999999999).nullable(),
   message:z.string().trim().min(10).max(1200)
@@ -25,6 +26,8 @@ const schema=z.object({
   website:z.literal(""),
   token:z.string().max(160)
 }).strict();
+
+const schema=z.union([contact,applicant.extend({category:z.literal("editor"),website:z.literal(""),token:z.string().max(160)})]);
 
 function deliveryError(code,retry=false) {
   return Object.assign(new Error("Report delivery failed"),{deliveryCode:code,retry});
@@ -119,7 +122,9 @@ export function installReports(app,db,send,clock=Date.now,smtpStatus=()=>null) {
     if (req.get("sec-fetch-site")==="cross-site" || !req.is("application/json")) return res.sendStatus(403);
     const input=schema.safeParse(req.body);
     if (!input.success) return res.status(400).json({error:"invalid"});
-    const {message,category,songId,token}=input.data;
+    const {category,songId,token}=input.data;
+    const application=category==="editor" ? {name:input.data.name,email:input.data.email} : null;
+    const message=application ? application.name+"\n"+application.email : input.data.message;
     const sender=requester(req);
     const [time,id,signature]=token.split(".");
     const age=clock()-Number(time);
@@ -129,12 +134,12 @@ export function installReports(app,db,send,clock=Date.now,smtpStatus=()=>null) {
     }
     const song=songId ? (await db.publicLinks(songId))[0] : null;
     if (songId && !song) return res.status(400).json({error:"invalid"});
-    const fingerprint=mac("message:"+songId+":"+message.normalize("NFKC").toLowerCase().replace(/[\s\p{Cf}]+/gu," "));
+    const fingerprint=application ? mac("application:"+application.email) : mac("message:"+songId+":"+message.normalize("NFKC").toLowerCase().replace(/[\s\p{Cf}]+/gu," "));
     const ticket=sha(token);
-    const subject="Parasha Songs · Meldung · "+categories[category];
+    const subject=application ? "Parasha Songs · Editor application" : "Parasha Songs · Kontakt · "+categories[category];
     const text=[subject,song ? "Lied #"+song.id+" · "+song.song_title.replace(/[\r\n]/g," ") : "",
-      "","Nachricht eines Besuchers","",message].join("\n");
-    const decision=await db.reserveReport(ticket,sender,fingerprint,clock(),{subject,text});
+      "",application ? "Name & email" : "Nachricht eines Besuchers","",message].join("\n");
+    const decision=await db.reserveReport(ticket,sender,fingerprint,clock(),{subject,text,application});
     if (decision!=="send") return res.status(decision==="duplicate"?409:429).json({error:decision});
     const result=await deliver(ticket);
     // The inbox write succeeded even when the mail service is unavailable.
@@ -145,4 +150,5 @@ export function installReports(app,db,send,clock=Date.now,smtpStatus=()=>null) {
       /429|credits/.test(failure)?"quota":"service";
     res.status(accepted?200:202).json({ok:true,delivery:accepted?"sent":"inbox",...(!accepted && {reason:categoryCode})});
   });
+  return deliver;
 }

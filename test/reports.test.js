@@ -103,3 +103,39 @@ test("reports require a valid form, enforce quotas and handle delivery failures"
   assert.equal(await db.reserveReport("additional","new","more",at),"limited");
   assert.equal(await db.reserveReport("additional","new","more",at+86400000),"send");
 });
+
+test("editor applications send only validated contact information to the owner and never grant access",async t=>{
+  let now=Date.now();
+  const sent=[],records=new Map();
+  const db={
+    async reserveReport(ticket,sender,hash,stamp,mail){
+      if (records.has(ticket)) return "duplicate";
+      records.set(ticket,mail);
+      return "send";
+    },
+    async claimReport(ticket){const {subject,text}=records.get(ticket);return {subject,body:text,attempts:1};},
+    async finishReport(){},
+    async dueReports(){return [];}
+  };
+  const app=express();
+  app.use(express.json());
+  installReports(app,db,async mail=>sent.push(mail),()=>now);
+  const server=app.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>server.close());
+  const url="http://127.0.0.1:"+server.address().port+"/api/reports";
+  const apply=async fields=>fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({category:"editor",website:"",...fields})});
+  const {token}=await (await fetch(url+"/token")).json();
+  const application={name:"Alex Example",email:"alex@example.org",token};
+  assert.equal((await apply(application)).status,403);
+  now+=2500;
+  assert.equal((await apply({...application,email:"invalid"})).status,400);
+  assert.equal((await apply({...application,website:"spam"})).status,400);
+  assert.equal((await apply({...application,role:"admin"})).status,400);
+  assert.equal((await apply(application)).status,200);
+  assert.equal((await apply(application)).status,409);
+  assert.equal(sent.length,1);
+  assert.ok(sent[0].text.includes(application.name) && sent[0].text.includes(application.email));
+  assert.deepEqual([...records.values()][0].application,{name:application.name,email:application.email});
+});

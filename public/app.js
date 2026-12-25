@@ -1,3 +1,5 @@
+import {ownerTools,setupOwnerTools,playlistLinks} from "./management.js";
+import {clearDraft,loadDraft,trackDraft} from "./song-draft.js";
 import {editMarks,reviewMarks,verseLines} from "./mark-editor.js";
 import { artistKey,setupArtists } from "./artists.js";
 import {displayName,nameVariants,searchableNames} from "./song-names.js";
@@ -15,9 +17,10 @@ const adminPage = location.pathname.replace(/\/$/,"") === "/admin";
 const supported = lang => Object.hasOwn(languages, lang);
 const saved = localStorage.getItem("lang");
 const browser = navigator.language.split("-")[0];
-let lang = supported(saved) ? saved : supported(browser) ? browser : "de";
+let lang = supported(saved) ? saved : supported(browser) ? browser : "en";
 let loc = localStorage.getItem("cycle") === "israel" ? "israel" : "diaspora";
-let library, current, selected, page, admin = false, listLimit = 12;
+let library, current, selected, page, admin = false, editor = false, listLimit = 12;
+const staff=()=>admin || editor;
 const t = (key, val) => translate(lang, key, val);
 const songName = (song,field="title") => displayName(song,field,lang);
 const name = p => lang === "he" ? p.name_he : p.name_en;
@@ -44,8 +47,8 @@ function shell() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "he" ? "rtl" : "ltr";
   $("#header").innerHTML = `
-    <a class="brand" data-nav href="/" dir="ltr"><img src="/mark.svg" width="40" height="40" alt="">Parasha<span>Songs</span></a>
-    <nav>${[["home","calendar","/"],["portions","book","/?view=portions"],["search","search","/?view=search"]].map(([key,i,url]) =>
+    <a class="brand" data-nav href="${staff()?"/?view=home":"/"}" dir="ltr"><img src="/mark.svg" width="40" height="40" alt="">Parasha<span>Songs</span></a>
+    <nav>${[["home","calendar",staff()?"/?view=home":"/"],["portions","book","/?view=portions"],["search","search","/?view=search"]].map(([key,i,url]) =>
       `<a data-nav href="${url}" ${page===key || (page==="detail" && key==="portions") ? 'aria-current="page"' : ""}>${icon(i)}${t(key)}</a>`).join("")}</nav>
     <div class="actions">
       <label class="lang">${icon("globe",19)}${lang==="he"?"עב":lang.toUpperCase()}${icon("down",15)}
@@ -56,7 +59,7 @@ function shell() {
   $("#footer").innerHTML = `<div class="copyright"><span dir="ltr">© ${new Date().getFullYear()} Parasha Songs</span>
       <button type="button" data-action="about" aria-haspopup="dialog">${t("about")}</button></div>
     <div class="sources"><a href="https://www.hebcal.com/" target="_blank" rel="noopener">Hebcal</a> · <a href="https://www.sefaria.org/" target="_blank" rel="noopener">Sefaria</a></div>
-    <button class="report-link" data-action="report" aria-haspopup="dialog">${icon("flag",16)}${t("report")}</button>
+    <button class="report-link" data-action="report" aria-haspopup="dialog">${icon("mail",16)}${t("report")}</button>
     <label class="cycle">${icon("location",16)}${t(loc)}${icon("down",14)}
       <select id="cycle" aria-label="${t("calendar")}">${["diaspora","israel"].map(c=>`<option value="${c}" ${c===loc?"selected":""}>${t(c)}</option>`).join("")}</select>
     </label>`;
@@ -131,8 +134,8 @@ function songCard(row, open = false, context = false) {
         ${icon("play",16)}<span>${t("listen")}</span>${icon("down",15)}</button>
       <button class="toggle" data-action="toggle" aria-label="${t("verses")} · ${title}" aria-expanded="${open}" aria-controls="v${row.id}">${icon("down",21)}</button>
     </div>
-    ${admin ? `<div class="admin-actions"><button class="link" data-action="edit">${t("edit")}</button>
-      <button class="danger" data-action="remove">${t("hide")}</button></div>` : ""}
+    ${staff() ? `<div class="admin-actions"><button class="link" data-action="edit">${t("edit")}</button>
+      ${admin?`<button class="danger" data-action="remove">${t("hide")}</button>`:""}</div>` : ""}
     <div class="passage" id="v${row.id}" ${open?"":"hidden"}></div>
   </article>`;
 }
@@ -146,7 +149,7 @@ function loadPassage(el) {
     <div class="verse-text" data-link="${r.id}" data-position="${r.position}">
       ${r.source.ref ? loading : `<p class="notice">${esc(r.verse_ref) || t("missing")}</p>`}
     </div></section>`).join("")+
-    (!admin ? `<button class="link extend" data-action="extend">${icon("plus",15)}${t("extra")}</button>`:"");
+    (!staff() ? `<button class="link extend" data-action="extend">${icon("plus",15)}${t("extra")}</button>`:"");
   for (const child of el.querySelectorAll(".verse-text:has(.loader)")) loadVerse(child);
 }
 
@@ -189,6 +192,7 @@ function details() {
     .slice(0,3);
   main.innerHTML = hero() + `<div class="heading"><h2>${t("songs")} <span class="count">${rows.length}</span></h2>
     <button class="share" data-action="share">${icon("share",18)}${t("share")}</button></div>
+    ${playlistLinks(selected,library.playlists,t,name)}
     ${rows.length ? rows.map((r,i)=>songCard(r, i===0, selected.length>1)).join("") + addButton(t("another"), "another") :
       `<div class="empty">${icon("music",31)}<h3>${t("noSongs")}</h3>${addButton(t("add"))}</div>`}
     ${more.length ? `<div class="heading explore"><h2>${t("discover")}</h2><a class="link" data-nav href="?view=search">${t("all")} ${icon("arrow",17)}</a></div>
@@ -306,13 +310,18 @@ async function choosePlatform(row) {
 
 function about() {
   modal(t("aboutTitle"),`<p>${t("aboutText")}</p><p>${t("aboutNote")}</p>
-    <button class="link" data-action="note">${icon("flag",16)}${t("report")}</button>`);
+    <button class="link" data-action="note">${icon("mail",16)}${t("report")}</button>
+    <section class="join"><h3>${t("becomeEditor")}</h3><p>${t("joinHelp")}</p>
+      <button class="link" data-action="apply">${t("apply")}${icon("arrow",16)}</button></section>`);
 }
 
-function reportProblem(note=false) {
+function reportProblem(note=false,application=false) {
   const categories=[["verse","reportVerse"],["link","reportLink"],["song","reportSong"],["site","reportSite"],["other","reportOther"]];
   const songs=[...library.songs].sort((a,b)=>songName(a).localeCompare(songName(b),lang));
-  modal(t("report"),`<form id="reportForm">
+  modal(t(application?"becomeEditor":"report"),`<form id="reportForm">
+    ${application?`<label>${t("personName")}<input name="person" maxlength="100" required autocomplete="name" dir="auto"></label>
+      <label>${t("email")}<input name="email" type="email" maxlength="254" dir="ltr" autocomplete="email" required></label>
+      <small>${t("applyPrivacy")}</small>` : `
     <label>${t("reportCategory")}
       <select name="category">${categories.map(([id,key])=>`<option value="${id}">${t(key)}</option>`).join("")}</select>
     </label>
@@ -321,16 +330,16 @@ function reportProblem(note=false) {
         ${songs.map(s=>`<option dir="auto" value="${s.id}" ${String(s.id)===params().get("song")?"selected":""}>${esc([songName(s),songName(s,"singer")].filter(Boolean).join(" · "))}</option>`).join("")}
       </select>
     </label>
-    <label class="report-trap" aria-hidden="true">Website<input name="website" autocomplete="off" tabindex="-1"></label>
     <label>${t("reportText")}
       <textarea name="message" rows="5" dir="auto" minlength="10" maxlength="1200" required aria-describedby="reportHint"></textarea>
       <small id="reportHint">${t("reportHint")}</small>
-    </label>
+    </label>`}
+    <label class="report-trap" aria-hidden="true">Website<input name="website" autocomplete="off" tabindex="-1"></label>
     <div class="message" role="alert"></div>
-    <button class="primary" type="submit" disabled>${t("reportSend")}</button>
+    <button class="primary" type="submit" disabled>${t(application?"sendApplication":"reportSend")}</button>
   </form>`);
   const form=$("#reportForm"), fields=form.elements, button=form.querySelector("[type=submit]");
-  if (note) fields.category.value="other";
+  if (!application && (note || !fields.songId.value)) fields.category.value="other";
   const status=form.querySelector(".message");
   let token;
   async function prepare() {
@@ -351,12 +360,13 @@ function reportProblem(note=false) {
     status.textContent="";
     const {category,songId,message,website}=fields;
     try {
-      const result=await api("/api/reports",{category:category.value,songId:Number(songId.value)||null,
-        message:message.value.trim(),website:website.value,token},"POST",55000);
-      if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t(result.delivery==="inbox"?"reportReceived":"reportSent")}</p>
+      const data=application ? {category:"editor",name:fields.person.value.trim(),email:fields.email.value.trim()} :
+        {category:category.value,songId:Number(songId.value)||null,message:message.value.trim()};
+      const result=await api("/api/reports",{...data,website:website.value,token},"POST",55000);
+      if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t(application?"applied":result.delivery==="inbox"?"reportReceived":"reportSent")}</p>
         <button class="primary" data-action="close">${t("close")}</button>`);
     } catch (error) {
-      const key={400:"reportInvalid",409:"reportDuplicate",429:"reportLimit",403:"retry"}[error.status];
+      const key={400:application?"applicationInvalid":"reportInvalid",409:"reportDuplicate",429:"reportLimit",403:"retry"}[error.status];
       status.textContent=t(key || "reportUnavailable");
       if (error.status===403) prepare();
       else button.disabled=error.status===429;
@@ -394,8 +404,10 @@ function addSong(existing, editing=false, pending=false) {
   const locked=editing && pending && existing.shared;
   const optional = `<small>(${t("optional")})</small>`;
   const initial=existing && orderedRefs(existing).find(r=>lookup(r.parasha_id) || otherBook(sourceId(r)));
-  const field=id=>nameField(id,existing,locked,t);
+  const draft=existing ? null : loadDraft();
+  const field=id=>nameField(id,existing || (draft && {...draft,song_title:draft.title}),locked,t);
   modal(t(editing?"edit":extending?"extra":"add"),`<form id="submitSong">
+    ${existing?"":`<div class="draft" hidden><small>${t(draft?"draftRestored":"draftSaved")}</small><button type="button">${t("discardDraft")}</button></div>`}
     ${extending ? `<div class="existing">
       <strong dir="auto">${esc(songName(existing))}</strong>
       <small>${listRefs(orderedRefs(existing))}</small>
@@ -408,7 +420,7 @@ function addSong(existing, editing=false, pending=false) {
       </div>`}
     <div class="url-group">
       ${extending ? "" : `<label>${t("url")} ${optional}<input type="url" name="url" maxlength="2048" placeholder="https://…" dir="ltr"
-        value="${esc(existing?.song_url)}" ${locked?"readonly":""}></label>
+        value="${esc(existing?.song_url || draft?.url)}" ${locked?"readonly":""}></label>
       ${editing?"":`<small>${t("linkHelp")}</small>`}`}
       <div id="extraUrls"></div>
       <button type="button" class="link" id="newUrl">${icon("plus",16)}${t("moreLinks")}</button>
@@ -416,13 +428,13 @@ function addSong(existing, editing=false, pending=false) {
     <div id="entries"></div>
     <button type="button" class="link" id="newRef">${icon("plus",17)}${t("addVerse")}</button>
     <div class="message" role="alert"></div>
-    <div class="form-send"><button class="primary" type="submit">${icon(editing?"check":"plus",19)}${t(editing?"save":admin?"publish":extending?"submitExtra":"submit")}</button></div>
-    ${admin?"":`<small>${t("explain")}</small>`}
+    <div class="form-send"><button class="primary" type="submit">${icon(editing?"check":"plus",19)}${t(editing?"save":staff()?"publish":extending?"submitExtra":"submit")}</button></div>
+    ${staff()?"":`<small>${t("explain")}</small>`}
   </form>`);
   const form=$("#submitSong"), fields=form.elements, entries=$("#entries");
   const message=form.querySelector(".message"), submit=form.querySelector("[type=submit]");
   if (!extending) {
-    setupNames(form,t);
+    setupNames(form,t,draft?.sameArtist);
     setupArtists(form,library.songs);
   }
   let busy=false;
@@ -524,6 +536,14 @@ function addSong(existing, editing=false, pending=false) {
       addEntry(selected,r.target_kind,r.verse_ref,{id:sub.id,position,original:r,selected});
     }
     if (!entries.children.length) addEntry("");
+  } else if (draft) {
+    for (const url of draft.urls) addUrl(url);
+    for (const r of draft.references) {
+      const group=addEntry(r.portion || r.book,r.kind,r.verse);
+      group.querySelector(".book-pick").value=r.book;
+    }
+    if (!entries.children.length) addEntry("");
+    fields.title.focus();
   } else if (!extending) addEntry(["detail","home"].includes(page)?selected[0].id:"");
   update();
   $("#newRef").onclick=()=>{
@@ -537,6 +557,7 @@ function addSong(existing, editing=false, pending=false) {
   };
   $("#newUrl").onclick=()=>{addUrl();update();};
   form.oninput=e=>{message.textContent="";update(e.target);};
+  if (!existing) trackDraft(form,draft,()=>{addSong();$("#submitSong [name=title]").focus();});
   form.onsubmit=async e=>{
     e.preventDefault();
     if (busy) return;
@@ -575,6 +596,7 @@ function addSong(existing, editing=false, pending=false) {
         return;
       }
       const response=await api("/api/links",{song,references,existing_link_id:existing?.id});
+      if (!existing) clearDraft();
       if (form.isConnected && dialog.open) modal(t("thanks"),`<p>${t(response.status==="approved"?"published":"thanksText")}</p>
         <button class="primary" data-action="close">${t("close")}</button>`);
       if (response.status==="approved") await refreshAdmin();
@@ -639,21 +661,30 @@ function mailStatus(row) {
 
 async function showAdmin() {
   main.innerHTML = loading;
-  admin = await api("/api/admin/verify").then(()=>true).catch(()=>false);
-  if (!admin) {
+  if (!staff()) {
     main.innerHTML = `<form id="login"><h2>${t("review")}</h2>
-      <label>Admin Token<input name="token" type="password" autocomplete="current-password" required></label>
+      <label>${t("password")}<input name="token" type="password" autocomplete="current-password" required></label>
+      <label class="remember"><input name="remember" type="checkbox" checked>${t("remember")}</label>
       <div role="alert"></div><button class="primary">${t("login")}</button></form>`;
     $("#login").onsubmit = async e => {
       e.preventDefault();
       try {
-        await api("/api/admin/login",{ token:e.target.elements.token.value });
-        await showAdmin();
+        await api("/api/admin/login",{token:e.target.elements.token.value,remember:e.target.elements.remember.checked});
+        await init();
       } catch { toast(t("failedLogin")); }
     };
     return;
   }
-  const [songs,marks,archive,mail]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks"),api("/api/admin/archive"),api("/api/admin/reports?overview=1")]);
+  const catalogueSearch=`<h3 id="allSongs">${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
+  if (editor) {
+    pending=[];markQueue=[];
+    main.innerHTML=`<div class="heading"><h2>${t("editorArea")}</h2><button class="link" data-action="logout">${t("logout")}</button></div>
+      <p class="editor-note">${t("editorNote")}</p>${catalogueSearch}`;
+    $("#query").oninput=results;
+    results();
+    return;
+  }
+  const [songs,marks,archive,mail,editors]=await Promise.all([api("/api/admin/links/pending"),api("/api/admin/marks"),api("/api/admin/archive"),api("/api/admin/reports?overview=1"),api("/api/admin/editors")]);
   const inbox=mail.reports || mail, smtp=mail.smtp;
   pending=songs;
   markQueue=marks;
@@ -670,10 +701,12 @@ async function showAdmin() {
       ${inbox.map(row=>`<section class="inbox-item">
         <strong>${esc(new Date(Number(row.created_ms)).toLocaleString(lang))}</strong>
         <p dir="auto">${esc(row.body)}</p>
+        ${row.application?`<button class="link" data-applicant="${esc(row.ticket)}">${t("grantEditor")}</button>`:""}
         <div class="mail-status">${mailStatus(row)}</div>
         ${["failed","queued"].includes(row.state)?`<button class="link" data-action="retryReport" data-id="${esc(row.ticket)}">${t("retryMail")}</button>`:""}
       </section>`).join("")}
     </details>
+    ${ownerTools(t,editors)}
     <section id="statistics"></section>
     <h3 id="pending">${t("pending")} (${pending.length})</h3>
     ${pending.map(s=>`<article class="review" data-id="${s.id}">
@@ -692,10 +725,12 @@ async function showAdmin() {
       ${archive.map(item=>`<div class="archive-row">
         <div><strong dir="auto">${esc(songName(item))}</strong>
         <small>${esc(songName(item,"singer"))} ${item.link_id ? t("submission")+" · "+[nameOrBook(item.parasha_id),item.verse_ref].filter(Boolean).map(esc).join(" · ") : t("wholeSong")}</small></div>
-        <button class="link" data-action="restore" data-kind="${item.link_id?"links":"songs"}" data-id="${esc(item.link_id || item.song_id)}">${t("restore")}</button>
+        <div class="archive-actions">${item.link_id?"":`<button class="danger" data-purge="${esc(item.song_id)}">${t("purge")}</button>`}
+        <button class="link" data-action="restore" data-kind="${item.link_id?"links":"songs"}" data-id="${esc(item.link_id || item.song_id)}">${t("restore")}</button></div>
       </div>`).join("")}
     </details>
-    <h3 id="allSongs">${t("all")}</h3><input id="query" type="search" placeholder="${t("searchHint")}"><div id="results"></div>`;
+    ${catalogueSearch}`;
+  setupOwnerTools({t,library,inbox,archive,modal,dialog,refresh:refreshAdmin,toast,options:portionOptions,first:current[0].id});
   showStatistics($("#statistics"),lang,t);
   $("#query").oninput = results;
   results();
@@ -719,6 +754,7 @@ async function init() {
   try {
     library = await api("/api/library?loc="+loc);
     admin=library.isAdmin===true;
+    editor=library.isEditor===true;
     passageCache.clear();
     await render();
   } catch (err) {
@@ -755,6 +791,7 @@ document.addEventListener("click",async e=>{
       case "close": dialog.close(); break;
       case "share": await share(); break;
       case "about": about(); break;
+      case "apply": reportProblem(false,true); break;
       case "note": reportProblem(true); break;
       case "report": reportProblem(); break;
       case "toggle": setOpen(article,article.querySelector(".passage").hidden); break;
@@ -863,7 +900,7 @@ window.addEventListener("focus",async()=>{
   if (!library || dialog.open) return;
   try {
     const session=await api("/api/session");
-    if (session.isAdmin!==admin) await init();
+    if (session.isAdmin!==admin || session.isEditor!==editor) await init();
   } catch { /* The server still verifies every write. */ }
 });
 window.addEventListener("popstate",()=>{ dialog.close(); render(); });

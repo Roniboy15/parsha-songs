@@ -13,7 +13,8 @@ import { generalLimiter, writeLimiter, sensitiveLimiter, adminLimiter } from "./
 import { validateBody, validateQuery } from "./middlewares/validate.js";
 import { songEditSchema, linkCreateSchema, linksListQuerySchema, currentReadingQuerySchema, tanachLinksQuerySchema, searchSongsQuerySchema } from "./validation/schemas.js";
 import { buildSessionMiddleware } from "./auth/session.js";
-import { requireAdmin, attachAdminFlag } from "./middlewares/adminAuth.js";
+import {installManagement,editorNotice} from "./management.js";
+import { requireAdmin, requireStaff, attachAdminFlag } from "./middlewares/adminAuth.js";
 import { portions, currentReading, sourceFor, books, torahCounts } from "./readings.js";
 import { catalogue, normalizeReferences, songsFor, songsInChapter, submission } from "./catalog.js";
 import { resolvePlatforms } from "./platforms.js";
@@ -25,7 +26,6 @@ import { spotifyCover } from "./media.js";
 import TANACH_FALLBACK from "./data/tanachFallback.js";
 const {
   findSongByTitleUrl,
-  insertSong,
   insertLink,
   approveLinkByToken,
   approveLinkById,
@@ -41,7 +41,13 @@ const app = express();
 app.use(express.json());
 app.set("trust proxy", 1);
 app.use(await buildSessionMiddleware(dbModule.usePg, db));
-app.use(attachAdminFlag);
+app.use(attachAdminFlag(dbModule));
+app.get("/",(req,res,next)=>{
+  res.set("Cache-Control","private, no-store");
+  if ((res.locals.isAdmin || res.locals.editor) && !req.query.p && !req.query.song && !req.query.view)
+    return res.redirect(302,"/admin");
+  next();
+});
 
 // ensure crawlers receive the favicon at the conventional path
 app.get("/favicon.ico", (req, res) => {
@@ -56,7 +62,7 @@ app.get("/apple-touch-icon.png", (req, res) => {
 // Only public document loads are visits. Health checks use /healthz.
 app.get("/healthz", (req,res)=>res.sendStatus(200));
 app.use((req,res,next)=>{
-  if (req.method==="GET" && req.path==="/" && !req.session?.isAdmin) {
+  if (req.method==="GET" && req.path==="/" && !res.locals.isAdmin && !res.locals.editor) {
     const visit=visitData(req);
     res.once("finish",()=>{
       if (res.statusCode<400) dbModule.recordVisit(...visit).catch(()=>console.error("Visit recording failed"));
@@ -73,7 +79,7 @@ app.use(
 );
 
 app.get(["/", "/admin"], async (req, res) => {
-  if (req.path === "/admin") res.set("X-Robots-Tag", "noindex, nofollow");
+  if (req.path.startsWith("/admin")) res.set({"X-Robots-Tag":"noindex, nofollow","Cache-Control":"private, no-store"});
   const html = await fs.readFile(path.join(__dirname, "..", "public", "index.html"), "utf8");
   res.type("html").send(html);
 });
@@ -106,7 +112,7 @@ function escapeHtml(value) {
 
 app.get("/api/parshiot", (req, res) => res.json(portions));
 app.use("/api", generalLimiter);
-app.get("/api/session",(req,res)=>res.set("Cache-Control","private, no-store").json({isAdmin:res.locals.isAdmin}));
+app.get("/api/session",(req,res)=>res.set("Cache-Control","private, no-store").json({isAdmin:res.locals.isAdmin,isEditor:!!res.locals.editor}));
 app.get("/api/tanach/books", (req, res) => res.json(TANACH_FALLBACK));
 
 // NEW: GET /api/links-tanach?book_id=&chapter=
@@ -129,7 +135,7 @@ app.get("/api/library", validateQuery(currentReadingQuerySchema), async (req, re
   const reading = currentReading(res.locals.validatedQuery.loc);
   const songs = catalogue(await dbModule.publicLinks());
   res.set("Cache-Control", "no-store").json({
-    isAdmin:res.locals.isAdmin, portions, reading, songs, books, torahCounts, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
+    isAdmin:res.locals.isAdmin, isEditor:!!res.locals.editor, playlists:await dbModule.listPlaylists(), portions, reading, songs, books, torahCounts, tanach:TANACH_FALLBACK, canResolve: Boolean(process.env.MUSICLINK_API_KEY)
   });
 });
 
@@ -211,9 +217,10 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
   const reuse=candidate && ["singer","composer","title_alt","singer_alt","composer_alt"]
     .every(k=>(candidate[k]||"")===(song[k]||""));
   const songId=known?.song_id || (reuse && candidate.id) || crypto.randomUUID();
-  if (!known && !reuse) await insertSong(songId,song,cleanUrl);
-
-  const isAdmin = !!req.session?.isAdmin;
+  const newSong=!known && !reuse ? {...song,external_url:cleanUrl} : null;
+  const isAdmin = res.locals.isAdmin || !!res.locals.editor;
+  const notice=editorNotice(res.locals.editor,songId,known,known || song,
+    known ? [...known.references,...fresh] : chosen,known ? [...known.urls,...extraUrls] : urls);
   const approvalToken = isAdmin ? null : crypto.randomBytes(24).toString("hex");
   const approvedAt = isAdmin ? new Date().toISOString() : null;
 
@@ -223,7 +230,8 @@ app.post("/api/links", writeLimiter, validateBody(linkCreateSchema), async (req,
     status: isAdmin ? "approved" : "pending",
     approval_token: approvalToken,
     approved_at: approvedAt,
-  });
+  },newSong,notice);
+  if (notice) deliverNotice(notice.ticket).catch(()=>console.error("Editor notification queued"));
 
   // only notify if NOT admin session
   if (!isAdmin) {
@@ -261,7 +269,7 @@ if (mailTransporter) {
     });
 }
 
-installReports(app,dbModule,reportMailer(mailTransporter),Date.now,()=>smtpStatus);
+const deliverNotice=installReports(app,dbModule,reportMailer(mailTransporter),Date.now,()=>smtpStatus);
 async function notifyNewLink(payload) {
   const webhook = process.env.NOTIFY_WEBHOOK;
   const notifyEmail = process.env.NOTIFY_EMAIL?.trim();
@@ -394,35 +402,7 @@ app.get("/api/total-songs", async (req, res) => {
   }
 });
 
-// admin token verification endpoint (used by the client to validate token)
-app.post("/api/admin/login", adminLimiter, (req, res) => {
-  const { token } = req.body || {};
-  const expected = process.env.ADMIN_TOKEN;
-  
-  if (!expected) {
-    return res.status(400).json({ error: "no-admin-configured" });
-  }
-  
-  if (token && token === expected) {
-    req.session.isAdmin = true;
-    return res.json({ ok: true });
-  }
-  
-  return res.status(401).json({ error: "invalid-token" });
-});
-
-app.post("/api/admin/logout", adminLimiter, (req, res) => {
-  if (req.session) {
-    req.session.destroy(() => res.json({ ok: true }));
-  } else {
-    res.json({ ok: true });
-  }
-});
-
-app.get("/api/admin/verify", adminLimiter, (req, res) => {
-  if (req.session?.isAdmin) return res.json({ ok: true });
-  return res.status(401).json({ ok: false, error: "not-admin" });
-});
+installManagement(app,dbModule);
 
 app.get("/api/admin/links/pending", adminLimiter, requireAdmin, async (req, res) => {
   try {
@@ -434,10 +414,11 @@ app.get("/api/admin/links/pending", adminLimiter, requireAdmin, async (req, res)
   }
 });
 
-app.put("/api/admin/links/:id",adminLimiter,requireAdmin,validateBody(songEditSchema),async(req,res)=>{
+app.put("/api/admin/links/:id",adminLimiter,requireStaff,validateBody(songEditSchema),async(req,res)=>{
   if (!/^[1-9]\d{0,8}$/.test(req.params.id)) return res.sendStatus(400);
   const id=Number(req.params.id);
   const {song,pending}=req.body;
+  if (pending && !res.locals.isAdmin) return res.sendStatus(403);
   const approved=catalogue(await dbModule.publicLinks());
   const edited=pending ? (await getPendingLinks()).find(row=>row.id===id) :
     approved.find(row=>row.submissions.some(group=>group.id===id));
@@ -446,7 +427,9 @@ app.put("/api/admin/links/:id",adminLimiter,requireAdmin,validateBody(songEditSc
   if (approved.some(s=>s.song_id!==edited.song_id && s.urls.some(url=>keys.has(platform(url).key)))) {
     return res.status(409).json({error:"conflicting-songs"});
   }
-  const result=await dbModule.editSong(id,req.body);
+  const notice=editorNotice(res.locals.editor,edited.song_id,edited,song,req.body.references,[song.external_url,...song.urls]);
+  const result=await dbModule.editSong(id,req.body,notice);
+  if (result.ok && notice) deliverNotice(notice.ticket).catch(()=>console.error("Editor notification queued"));
   res.status(result.ok?200:result.error==="invalid-reference"?400:409).json(result);
 });
 

@@ -78,3 +78,10 @@ test("word indexing preserves niqqud, splits maqaf and crosses verses without co
   assert.deepEqual(parts.flatMap(v=>v.parts).filter(p=>p.index!=null).map(p=>p.index),[0,1,2,3,4]);
   assert.deepEqual(mergeRanges([[4,4],[0,0],[1,2],[2,2]]),[[0,2],[4,4]]);
 });
+
+test("Wikidata artist suggestions include English and Hebrew alongside local aliases",()=>{
+  const artists=artistList([]);
+  assert.ok(artists.length>=150);
+  assert.ok(artistMatches(artists,"Waldne").includes("Yitzy Waldner"));
+  assert.ok(pairedArtists(artists,"Yitzy Waldner","he").length);
+});
